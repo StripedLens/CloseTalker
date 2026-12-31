@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Shared
 
 /// Swift foundation stub implementing the shared KMP `RadioTransportAdapter` contract
@@ -54,33 +55,93 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
     }
 }
 
-/// Bridges SwiftUI scenePhase transitions to the shared `CloseTalkerRuntime`
-/// without performing any outbound network requests.
+/// Bridges SwiftUI scenePhase transitions and UI actions to the shared `CloseTalkerRuntime`
+/// and SQLite-backed `DirectChatEngine` without performing any outbound network requests.
 @MainActor
 final class RadioLifecycleManager: ObservableObject {
     let runtime: CloseTalkerRuntime
+    let chatEngine: DirectChatEngine
     @Published private(set) var readiness: RuntimeReadiness
+    @Published private(set) var chatSnapshot: DirectChatUiSnapshot
 
     init() {
         let bleAdapter = IosStubTransportAdapter(medium: .bluetoothLe)
         let localWifiAdapter = IosStubTransportAdapter(medium: .localWifi)
+        let deviceName = UIDevice.current.name.isEmpty ? "iOS Handset" : UIDevice.current.name
+        let deviceId = "ios-\(UIDevice.current.identifierForVendor?.uuidString.lowercased() ?? "local")"
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        let identityStore = InMemoryIdentityStore(
+            initialIdentity: LocalIdentity(
+                deviceId: deviceId,
+                displayName: deviceName,
+                publicKeyFingerprint: "LOCAL-OFFLINE-\(deviceId)",
+                createdAtEpochMs: nowMs
+            )
+        )
+        let adapters: [RadioTransportAdapter] = [bleAdapter, localWifiAdapter]
         self.runtime = CloseTalkerRuntime(
-            identityStore: InMemoryIdentityStore(initialIdentity: nil),
+            identityStore: identityStore,
             sessionManager: DefaultSingleHopSessionManager(),
-            transports: [bleAdapter, localWifiAdapter]
+            transports: adapters
+        )
+        let sqliteStorage = SqliteChatStorage(driver: IosSqliteDriver())
+        self.chatEngine = DirectChatEngine(
+            localDeviceId: deviceId,
+            localDisplayName: deviceName,
+            storage: sqliteStorage,
+            peerTracker: NearbyPeerTracker(policy: AdaptiveScanPolicy()),
+            transports: adapters,
+            retryPolicy: OutboxRetryPolicy(),
+            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy())
         )
         self.readiness = runtime.readiness()
+        self.chatSnapshot = chatEngine.snapshot()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
             runtime.onForeground()
+            chatEngine.setForeground(isForeground: true)
         case .background, .inactive:
             runtime.onBackground()
+            chatEngine.setForeground(isForeground: false)
         @unknown default:
             runtime.onBackground()
+            chatEngine.setForeground(isForeground: false)
         }
+        refresh()
+    }
+
+    func selectPeer(_ peerId: String) {
+        _ = chatEngine.selectPeer(peerId: peerId)
+        refresh()
+    }
+
+    func sendMessage(_ body: String) {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, chatEngine.selectedPeerId() != nil else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.sendMessage(body: trimmed, nowEpochMs: nowMs)
+        refresh()
+    }
+
+    func retryMessage(_ messageId: String) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.retryMessage(messageId: messageId, nowEpochMs: nowMs)
+        refresh()
+    }
+
+    func tickOutbox() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.pruneStalePeers(nowEpochMs: nowMs)
+        _ = chatEngine.processOutbox(nowEpochMs: nowMs)
+        refresh()
+    }
+
+    private func refresh() {
         readiness = runtime.readiness()
+        chatSnapshot = chatEngine.snapshot()
     }
 }
