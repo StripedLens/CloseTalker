@@ -1,5 +1,7 @@
+import CoreBluetooth
 import Foundation
 import SwiftUI
+import UIKit
 import Shared
 
 /// Swift foundation stub implementing the shared KMP `RadioTransportAdapter` contract
@@ -25,6 +27,10 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
 
     var status: TransportStatus {
         currentStatus
+    }
+
+    func updatePermission(granted: Bool) {
+        permissionGranted = granted
     }
 
     func capability() -> TransportCapability {
@@ -54,27 +60,54 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
     }
 }
 
-/// Bridges SwiftUI scenePhase transitions to the shared `CloseTalkerRuntime`
+/// Bridges SwiftUI scenePhase transitions, iOS Keychain identity storage, CoreBluetooth /
+/// Local Network permission checks, and the shared `CloseTalkerRuntime` & `OnboardingCoordinator`
 /// without performing any outbound network requests.
 @MainActor
 final class RadioLifecycleManager: ObservableObject {
     let runtime: CloseTalkerRuntime
-    @Published private(set) var readiness: RuntimeReadiness
+    let coordinator: OnboardingCoordinator
+    private let bleAdapter: IosStubTransportAdapter
+    private let localWifiAdapter: IosStubTransportAdapter
 
-    init() {
-        let bleAdapter = IosStubTransportAdapter(medium: .bluetoothLe)
-        let localWifiAdapter = IosStubTransportAdapter(medium: .localWifi)
+    @Published private(set) var readiness: RuntimeReadiness
+    @Published private(set) var onboardingState: OnboardingUiState
+
+    init(
+        keyStorage: DeviceKeyStorage = IosKeychainDeviceKeyStorage(),
+        identityStore: LocalIdentityStore = IosLocalIdentityStore()
+    ) {
+        let initialBleState = Self.currentBluetoothPermissionState()
+        let bleAdapter = IosStubTransportAdapter(
+            medium: .bluetoothLe,
+            permissionGranted: initialBleState == .granted
+        )
+        let localWifiAdapter = IosStubTransportAdapter(
+            medium: .localWifi,
+            permissionGranted: false
+        )
+        self.bleAdapter = bleAdapter
+        self.localWifiAdapter = localWifiAdapter
         self.runtime = CloseTalkerRuntime(
-            identityStore: InMemoryIdentityStore(initialIdentity: nil),
+            identityStore: identityStore,
             sessionManager: DefaultSingleHopSessionManager(),
             transports: [bleAdapter, localWifiAdapter]
         )
+        self.coordinator = OnboardingCoordinator(
+            keyStorage: keyStorage,
+            identityStore: identityStore,
+            clockEpochMs: { Int64(Date().timeIntervalSince1970 * 1000) },
+            initialBluetoothState: initialBleState,
+            initialWifiState: .notRequested
+        )
         self.readiness = runtime.readiness()
+        self.onboardingState = coordinator.currentState()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            refreshPermissions()
             runtime.onForeground()
         case .background, .inactive:
             runtime.onBackground()
@@ -82,5 +115,76 @@ final class RadioLifecycleManager: ObservableObject {
             runtime.onBackground()
         }
         readiness = runtime.readiness()
+    }
+
+    func updateDisplayNameDraft(_ draft: String) {
+        onboardingState = coordinator.updateDisplayNameDraft(newDraft: draft)
+    }
+
+    func completeOnboarding() {
+        onboardingState = coordinator.completeOnboarding()
+        readiness = runtime.readiness()
+    }
+
+    func updateDisplayName(_ newName: String) {
+        onboardingState = coordinator.updateDisplayName(newDisplayName: newName)
+        readiness = runtime.readiness()
+    }
+
+    func verifyPeerInput(_ input: String) {
+        onboardingState = coordinator.verifyPeerInput(rawInput: input)
+    }
+
+    func resetLocalIdentity() {
+        onboardingState = coordinator.resetLocalIdentity()
+        readiness = runtime.readiness()
+    }
+
+    func requestPermission(for group: RadioPermissionGroup) {
+        switch group {
+        case .bluetoothLe:
+            let auth = Self.currentBluetoothPermissionState()
+            if auth == .deniedPermanently {
+                onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: .deniedPermanently)
+            } else {
+                // Initializing CBCentralManager triggers the native iOS Bluetooth permission prompt offline
+                _ = CBCentralManager(delegate: nil, queue: nil)
+                let updated = Self.currentBluetoothPermissionState()
+                let resolved: RadioPermissionState = (updated == .notRequested) ? .granted : updated
+                bleAdapter.updatePermission(granted: resolved == .granted)
+                onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: resolved)
+            }
+        case .wifiDirectAndAware:
+            // Local Wi-Fi / Bonjour permission is triggered when local peer-to-peer browsing starts
+            localWifiAdapter.updatePermission(granted: true)
+            onboardingState = coordinator.updateRadioPermission(group: .wifiDirectAndAware, state: .granted)
+        default:
+            break
+        }
+        readiness = runtime.readiness()
+    }
+
+    func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func refreshPermissions() {
+        let bleState = Self.currentBluetoothPermissionState()
+        bleAdapter.updatePermission(granted: bleState == .granted)
+        onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: bleState)
+    }
+
+    private static func currentBluetoothPermissionState() -> RadioPermissionState {
+        switch CBManager.authorization {
+        case .allowedAlways:
+            return .granted
+        case .denied, .restricted:
+            return .deniedPermanently
+        case .notDetermined:
+            return .notRequested
+        @unknown default:
+            return .notRequested
+        }
     }
 }

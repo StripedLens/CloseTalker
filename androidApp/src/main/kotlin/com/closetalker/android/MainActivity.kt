@@ -1,32 +1,168 @@
 package com.closetalker.android
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.app.ActivityCompat
 import com.closetalker.android.ui.CloseTalkerApp
+import com.closetalker.core.identity.AndroidKeystoreDeviceKeyStorage
+import com.closetalker.core.identity.AndroidLocalIdentityStore
+import com.closetalker.core.onboarding.OnboardingCoordinator
+import com.closetalker.core.onboarding.OnboardingUiState
+import com.closetalker.core.onboarding.RadioPermissionGroup
+import com.closetalker.core.onboarding.RadioPermissionState
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.runtime.RuntimeReadiness
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var runtime: CloseTalkerRuntime
-    private lateinit var readinessState: androidx.compose.runtime.MutableState<RuntimeReadiness>
+    private lateinit var coordinator: OnboardingCoordinator
+    private lateinit var readinessState: MutableState<RuntimeReadiness>
+    private lateinit var onboardingState: MutableState<OnboardingUiState>
+
+    private var pendingPermissionGroup: RadioPermissionGroup? = null
+    private val requestedGroups = mutableSetOf<RadioPermissionGroup>()
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val group = pendingPermissionGroup ?: return@registerForActivityResult
+            pendingPermissionGroup = null
+            val allGranted = results.values.all { it } &&
+                RadioLifecycleObserver.hasGroupPermissions(this, group)
+            val newState = when {
+                allGranted -> RadioPermissionState.GRANTED
+                shouldShowRationaleFor(group) -> RadioPermissionState.DENIED_RETRYABLE
+                else -> RadioPermissionState.DENIED_PERMANENTLY
+            }
+            onboardingState.value = coordinator.updateRadioPermission(group, newState)
+            readinessState.value = runtime.readiness()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        runtime = RadioLifecycleObserver.createDefaultRuntime(applicationContext)
+        val keyStorage = AndroidKeystoreDeviceKeyStorage(applicationContext)
+        val identityStore = AndroidLocalIdentityStore(applicationContext)
+
+        runtime = RadioLifecycleObserver.createDefaultRuntime(
+            context = applicationContext,
+            identityStore = identityStore,
+        )
+        coordinator = OnboardingCoordinator(
+            keyStorage = keyStorage,
+            identityStore = identityStore,
+            initialBluetoothState = evaluatePermissionState(RadioPermissionGroup.BLUETOOTH_LE),
+            initialWifiState = evaluatePermissionState(RadioPermissionGroup.WIFI_DIRECT_AND_AWARE),
+        )
+
         readinessState = mutableStateOf(runtime.readiness())
+        onboardingState = mutableStateOf(coordinator.currentState())
 
         lifecycle.addObserver(
             RadioLifecycleObserver(runtime = runtime) {
-                readinessState.value = runtime.readiness()
+                refreshPermissionsAndReadiness()
             },
         )
 
         setContent {
-            CloseTalkerApp(readiness = readinessState.value)
+            CloseTalkerApp(
+                readiness = readinessState.value,
+                onboardingState = onboardingState.value,
+                onDisplayNameDraftChange = { draft ->
+                    onboardingState.value = coordinator.updateDisplayNameDraft(draft)
+                },
+                onCompleteOnboarding = {
+                    onboardingState.value = coordinator.completeOnboarding()
+                    readinessState.value = runtime.readiness()
+                },
+                onUpdateDisplayName = { newName ->
+                    onboardingState.value = coordinator.updateDisplayName(newName)
+                    readinessState.value = runtime.readiness()
+                },
+                onRequestPermission = { group ->
+                    requestRadioPermission(group)
+                },
+                onOpenSystemSettings = {
+                    openAppSettings()
+                },
+                onVerifyPeerInput = { input ->
+                    onboardingState.value = coordinator.verifyPeerInput(input)
+                },
+                onResetIdentity = {
+                    onboardingState.value = coordinator.resetLocalIdentity()
+                    readinessState.value = runtime.readiness()
+                },
+            )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionsAndReadiness()
+    }
+
+    private fun requestRadioPermission(group: RadioPermissionGroup) {
+        if (!RadioLifecycleObserver.isGroupSupported(this, group)) {
+            onboardingState.value = coordinator.updateRadioPermission(group, RadioPermissionState.UNSUPPORTED)
+            return
+        }
+        val perms = RadioLifecycleObserver.runtimePermissionsFor(group)
+        if (perms.isEmpty() || RadioLifecycleObserver.hasGroupPermissions(this, group)) {
+            onboardingState.value = coordinator.updateRadioPermission(group, RadioPermissionState.GRANTED)
+            readinessState.value = runtime.readiness()
+            return
+        }
+        requestedGroups.add(group)
+        pendingPermissionGroup = group
+        permissionLauncher.launch(perms.toTypedArray())
+    }
+
+    private fun refreshPermissionsAndReadiness() {
+        if (!::coordinator.isInitialized) return
+        RadioPermissionGroup.entries.forEach { group ->
+            val evaluated = evaluatePermissionState(group)
+            onboardingState.value = coordinator.updateRadioPermission(group, evaluated)
+        }
+        readinessState.value = runtime.readiness()
+    }
+
+    private fun evaluatePermissionState(group: RadioPermissionGroup): RadioPermissionState {
+        if (!RadioLifecycleObserver.isGroupSupported(this, group)) {
+            return RadioPermissionState.UNSUPPORTED
+        }
+        if (RadioLifecycleObserver.hasGroupPermissions(this, group)) {
+            return RadioPermissionState.GRANTED
+        }
+        if (group !in requestedGroups) {
+            return RadioPermissionState.NOT_REQUESTED
+        }
+        return if (shouldShowRationaleFor(group)) {
+            RadioPermissionState.DENIED_RETRYABLE
+        } else {
+            RadioPermissionState.DENIED_PERMANENTLY
+        }
+    }
+
+    private fun shouldShowRationaleFor(group: RadioPermissionGroup): Boolean {
+        return RadioLifecycleObserver.runtimePermissionsFor(group).any { perm ->
+            ActivityCompat.shouldShowRequestPermissionRationale(this, perm)
+        }
+    }
+
+    private fun openAppSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null),
+            )
+            startActivity(intent)
         }
     }
 }
