@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -18,10 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.closetalker.core.runtime.RuntimeReadiness
+import com.closetalker.core.transport.LinkHealthSnapshot
 import com.closetalker.core.transport.TransportCapability
 
 @Composable
-fun CloseTalkerApp(readiness: RuntimeReadiness) {
+fun CloseTalkerApp(
+    readiness: RuntimeReadiness,
+    onRequestPermissions: (() -> Unit)? = null,
+) {
     MaterialTheme {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -40,7 +45,7 @@ fun CloseTalkerApp(readiness: RuntimeReadiness) {
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Offline-first single-hop local radio foundation",
+                    text = "Offline-first single-hop local radio messaging",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -70,17 +75,74 @@ fun CloseTalkerApp(readiness: RuntimeReadiness) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Radio Transport Adapters (Stubbed)",
+                            text = "Automatic Radio Transports",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
                         readiness.registeredTransports.forEach { capability ->
                             TransportRow(capability)
                         }
+                        val needsPermission = readiness.registeredTransports.any {
+                            it.supportedByHardware && !it.permissionGranted
+                        }
+                        if (needsPermission && onRequestPermissions != null) {
+                            Button(
+                                onClick = onRequestPermissions,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Grant Nearby Radio Permissions")
+                            }
+                        }
+                    }
+                }
+
+                if (readiness.linkHealthSnapshots.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Direct Link Health",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            readiness.linkHealthSnapshots.forEach { snapshot ->
+                                LinkHealthRow(snapshot)
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LinkHealthRow(snapshot: LinkHealthSnapshot) {
+    val signalText = snapshot.rssiDbm?.let { "$it dBm" } ?: "N/A"
+    val phyText = snapshot.blePhyMode?.name ?: "N/A"
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = snapshot.peerId,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "${snapshot.activeMedium.name} (${snapshot.connectionState.name})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "Signal: $signalText • BLE PHY: $phyText • Fallbacks: ${snapshot.fallbackCount}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -7,8 +7,14 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.closetalker.android.transport.AndroidBleDriver
+import com.closetalker.android.transport.AndroidWifiAwareDriver
+import com.closetalker.android.transport.AndroidWifiDirectDriver
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.runtime.CloseTalkerRuntime
+import com.closetalker.core.session.DefaultSingleHopSessionManager
+import com.closetalker.core.transport.TransportCoordinator
+import java.util.UUID
 
 /**
  * Lifecycle observer that bridges Android Activity foreground/background events
@@ -65,6 +71,20 @@ class RadioLifecycleObserver(
             }
         }
 
+        fun allRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> {
+            return (
+                requiredPermissionsFor(RadioMedium.BLUETOOTH_LE, sdkInt) +
+                    requiredPermissionsFor(RadioMedium.WIFI_DIRECT, sdkInt) +
+                    requiredPermissionsFor(RadioMedium.WIFI_AWARE, sdkInt)
+                ).distinct()
+        }
+
+        fun missingRuntimePermissions(context: Context, sdkInt: Int = Build.VERSION.SDK_INT): List<String> {
+            return allRuntimePermissions(sdkInt).filter { permission ->
+                ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED
+            }
+        }
+
         fun hasPermissions(context: Context, medium: RadioMedium): Boolean {
             return requiredPermissionsFor(medium).all { permission ->
                 ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -72,27 +92,20 @@ class RadioLifecycleObserver(
         }
 
         fun createDefaultRuntime(context: Context): CloseTalkerRuntime {
-            val pm = context.packageManager
-            val bleAdapter = AndroidStubTransportAdapter(
-                medium = RadioMedium.BLUETOOTH_LE,
-                hardwareSupportedProvider = { pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) },
-                permissionGrantedProvider = { hasPermissions(context, RadioMedium.BLUETOOTH_LE) },
-                radioEnabledProvider = { true },
-            )
-            val wifiDirectAdapter = AndroidStubTransportAdapter(
-                medium = RadioMedium.WIFI_DIRECT,
-                hardwareSupportedProvider = { pm.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT) },
-                permissionGrantedProvider = { hasPermissions(context, RadioMedium.WIFI_DIRECT) },
-                radioEnabledProvider = { true },
-            )
-            val wifiAwareAdapter = AndroidStubTransportAdapter(
-                medium = RadioMedium.WIFI_AWARE,
-                hardwareSupportedProvider = { pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) },
-                permissionGrantedProvider = { hasPermissions(context, RadioMedium.WIFI_AWARE) },
-                radioEnabledProvider = { true },
+            val sessionManager = DefaultSingleHopSessionManager()
+            val bleDriver = AndroidBleDriver(context)
+            val wifiAwareDriver = AndroidWifiAwareDriver(context)
+            val wifiDirectDriver = AndroidWifiDirectDriver(context)
+            val coordinator = TransportCoordinator(
+                localDeviceId = "android-${UUID.randomUUID()}",
+                localPlatform = "android",
+                sessionManager = sessionManager,
+                initialDrivers = listOf(bleDriver, wifiAwareDriver, wifiDirectDriver),
             )
             return CloseTalkerRuntime(
-                transports = listOf(bleAdapter, wifiDirectAdapter, wifiAwareAdapter),
+                sessionManager = sessionManager,
+                transports = listOf(bleDriver, wifiAwareDriver, wifiDirectDriver),
+                transportCoordinator = coordinator,
             )
         }
     }

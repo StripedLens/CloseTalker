@@ -1,8 +1,10 @@
 package com.closetalker.android
 
+import com.closetalker.android.transport.AndroidBlePhyPolicy
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.runtime.CoreContractVerifier
+import com.closetalker.core.transport.BlePhyMode
 import com.closetalker.core.transport.TransportFrame
 import com.closetalker.core.transport.TransportStatus
 import java.io.File
@@ -51,11 +53,41 @@ class AndroidShellContractTest {
     }
 
     @Test
+    fun androidBlePhyPolicyNegotiatesCodedPhyAndFallsBackTo1M() {
+        val bt5Capable = AndroidBlePhyPolicy.selectAdvertisingPolicy(
+            sdkInt = 35,
+            codedPhySupported = true,
+            extendedAdvertisingSupported = true,
+        )
+        assertTrue(bt5Capable.useExtendedAdvertising)
+        assertEquals(BlePhyMode.LE_CODED_S8, bt5Capable.primaryPhyMode)
+        assertFalse(bt5Capable.fallbackTo1M)
+
+        val legacyHardware = AndroidBlePhyPolicy.selectAdvertisingPolicy(
+            sdkInt = 35,
+            codedPhySupported = false,
+            extendedAdvertisingSupported = false,
+        )
+        assertFalse(legacyHardware.useExtendedAdvertising)
+        assertEquals(BlePhyMode.LE_1M, legacyHardware.primaryPhyMode)
+        assertTrue(legacyHardware.fallbackTo1M)
+
+        assertEquals(
+            BlePhyMode.LE_CODED_S8,
+            AndroidBlePhyPolicy.selectConnectionPhy(localCodedPhySupported = true, remoteCodedPhySupported = true),
+        )
+        assertEquals(
+            BlePhyMode.LE_1M,
+            AndroidBlePhyPolicy.selectConnectionPhy(localCodedPhySupported = true, remoteCodedPhySupported = false),
+        )
+    }
+
+    @Test
     fun androidPermissionDeclarationsExcludeInternetPermission() {
         val allRequiredPermissions = RadioMedium.entries.flatMap { medium ->
             RadioLifecycleObserver.requiredPermissionsFor(medium, sdkInt = 35) +
                 RadioLifecycleObserver.requiredPermissionsFor(medium, sdkInt = 30)
-        }
+        } + RadioLifecycleObserver.allRuntimePermissions(sdkInt = 35)
         assertFalse(
             allRequiredPermissions.contains("android.permission.INTERNET"),
             "Core radio permissions must never request android.permission.INTERNET",
@@ -73,8 +105,24 @@ class AndroidShellContractTest {
             "Manifest must declare local Wi-Fi permissions",
         )
         assertTrue(
+            manifestXml.contains("android.permission.CHANGE_NETWORK_STATE"),
+            "Manifest must declare local network state permission for Wi-Fi Aware sockets",
+        )
+        assertTrue(
             manifestXml.contains("tools:node=\"remove\""),
             "Manifest must actively guard against transitive INTERNET permission merges",
         )
+    }
+
+    @Test
+    fun iosInfoPlistDeclaresBluetoothAndLocalNetworkPermissionsWithPurposeStrings() {
+        val plistFile = File("../iosApp/iosApp/Info.plist")
+        assertTrue(plistFile.exists(), "iOS Info.plist should exist")
+        val plistXml = plistFile.readText()
+        assertTrue(plistXml.contains("NSBluetoothAlwaysUsageDescription"))
+        assertTrue(plistXml.contains("NSBluetoothPeripheralUsageDescription"))
+        assertTrue(plistXml.contains("NSLocalNetworkUsageDescription"))
+        assertTrue(plistXml.contains("NSBonjourServices"))
+        assertTrue(plistXml.contains("_closetalker._tcp"))
     }
 }

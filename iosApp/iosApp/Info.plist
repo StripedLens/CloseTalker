@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>CloseTalker uses Bluetooth Low Energy to discover and communicate directly with nearby devices offline.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>CloseTalker advertises over Bluetooth Low Energy so nearby Android and iOS peers can discover and message this device directly without internet access.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CloseTalker uses local peer-to-peer Wi-Fi to discover and communicate directly with nearby devices offline without internet access.</string>
 	<key>NSBonjourServices</key>

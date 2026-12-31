@@ -55,21 +55,43 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
 }
 
 /// Bridges SwiftUI scenePhase transitions to the shared `CloseTalkerRuntime`
-/// without performing any outbound network requests.
+/// and pluggable `TransportCoordinator` without performing any outbound network requests.
 @MainActor
 final class RadioLifecycleManager: ObservableObject {
     let runtime: CloseTalkerRuntime
     @Published private(set) var readiness: RuntimeReadiness
+    private var linkHealthBridge: LinkHealthBridge?
 
     init() {
-        let bleAdapter = IosStubTransportAdapter(medium: .bluetoothLe)
-        let localWifiAdapter = IosStubTransportAdapter(medium: .localWifi)
+        let sessionManager = DefaultSingleHopSessionManager()
+        let bleDriver = IosCoreBluetoothDriver()
+        let coordinator = TransportCoordinator(
+            localDeviceId: "ios-\(UUID().uuidString)",
+            localPlatform: "ios",
+            sessionManager: sessionManager,
+            discoveryConfig: DiscoveryWindowConfig(
+                scanWindowMs: 2_000,
+                scanIntervalMs: 8_000,
+                advertiseIntervalMs: 1_000,
+                wifiIdleTimeoutMs: 15_000
+            ),
+            initialDrivers: [bleDriver]
+        )
         self.runtime = CloseTalkerRuntime(
             identityStore: InMemoryIdentityStore(initialIdentity: nil),
-            sessionManager: DefaultSingleHopSessionManager(),
-            transports: [bleAdapter, localWifiAdapter]
+            sessionManager: sessionManager,
+            transports: [bleDriver],
+            transportCoordinator: coordinator
         )
         self.readiness = runtime.readiness()
+        let bridge = LinkHealthBridge { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.readiness = self.runtime.readiness()
+            }
+        }
+        self.linkHealthBridge = bridge
+        coordinator.addLinkHealthListener(listener: bridge)
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -82,5 +104,17 @@ final class RadioLifecycleManager: ObservableObject {
             runtime.onBackground()
         }
         readiness = runtime.readiness()
+    }
+}
+
+private final class LinkHealthBridge: LinkHealthListener {
+    private let onChange: () -> Void
+
+    init(onChange: @escaping () -> Void) {
+        self.onChange = onChange
+    }
+
+    func onLinkHealthChanged(snapshot: LinkHealthSnapshot) {
+        onChange()
     }
 }

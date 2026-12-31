@@ -36,7 +36,7 @@ struct ContentView: View {
                     )
                 }
 
-                Section("Radio Transport Adapters (Stubbed)") {
+                Section("Automatic Radio Transports") {
                     ForEach(lifecycleManager.readiness.registeredTransports, id: \.medium) { capability in
                         HStack {
                             Text(capability.medium.name)
@@ -44,6 +44,26 @@ struct ContentView: View {
                             Spacer()
                             Text(transportStatusLabel(capability))
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !lifecycleManager.readiness.linkHealthSnapshots.isEmpty {
+                    Section("Direct Link Health") {
+                        ForEach(lifecycleManager.readiness.linkHealthSnapshots, id: \.peerId) { snapshot in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(snapshot.peerId)
+                                        .font(.body.weight(.medium))
+                                    Spacer()
+                                    Text("\(snapshot.activeMedium.name) (\(snapshot.connectionState.name))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("Signal: \(snapshot.rssiDbm.map { "\($0) dBm" } ?? "N/A") • PHY: \(snapshot.blePhyMode?.name ?? "N/A") • Fallbacks: \(snapshot.fallbackCount)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
