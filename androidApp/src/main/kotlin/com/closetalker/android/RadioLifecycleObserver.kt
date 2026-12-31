@@ -8,6 +8,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.closetalker.core.discovery.RadioMedium
+import com.closetalker.core.identity.AndroidLocalIdentityStore
+import com.closetalker.core.identity.LocalIdentityStore
+import com.closetalker.core.onboarding.RadioPermissionGroup
 import com.closetalker.core.runtime.CloseTalkerRuntime
 
 /**
@@ -65,13 +68,57 @@ class RadioLifecycleObserver(
             }
         }
 
+        fun runtimePermissionsFor(
+            group: RadioPermissionGroup,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): List<String> {
+            return when (group) {
+                RadioPermissionGroup.BLUETOOTH_LE -> if (sdkInt >= Build.VERSION_CODES.S) {
+                    listOf(
+                        Manifest.permission.BLUETOOTH_SCAN,
+                        Manifest.permission.BLUETOOTH_ADVERTISE,
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                    )
+                } else {
+                    listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+
+                RadioPermissionGroup.WIFI_DIRECT_AND_AWARE -> if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                    listOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+                } else {
+                    listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+            }
+        }
+
+        fun isGroupSupported(context: Context, group: RadioPermissionGroup): Boolean {
+            val pm = context.packageManager
+            return when (group) {
+                RadioPermissionGroup.BLUETOOTH_LE ->
+                    pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+
+                RadioPermissionGroup.WIFI_DIRECT_AND_AWARE ->
+                    pm.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT) ||
+                        pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)
+            }
+        }
+
+        fun hasGroupPermissions(context: Context, group: RadioPermissionGroup): Boolean {
+            return runtimePermissionsFor(group).all { permission ->
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+
         fun hasPermissions(context: Context, medium: RadioMedium): Boolean {
             return requiredPermissionsFor(medium).all { permission ->
                 ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
             }
         }
 
-        fun createDefaultRuntime(context: Context): CloseTalkerRuntime {
+        fun createDefaultRuntime(
+            context: Context,
+            identityStore: LocalIdentityStore = AndroidLocalIdentityStore(context),
+        ): CloseTalkerRuntime {
             val pm = context.packageManager
             val bleAdapter = AndroidStubTransportAdapter(
                 medium = RadioMedium.BLUETOOTH_LE,
@@ -92,6 +139,7 @@ class RadioLifecycleObserver(
                 radioEnabledProvider = { true },
             )
             return CloseTalkerRuntime(
+                identityStore = identityStore,
                 transports = listOf(bleAdapter, wifiDirectAdapter, wifiAwareAdapter),
             )
         }
