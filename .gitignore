@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+**/build/
+local.properties
+*.hprof
+
+# Android / Signing
+*.jks
+*.keystore
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Xcode / iOS
+iosApp/iosApp.xcodeproj/xcuserdata/
+iosApp/iosApp.xcodeproj/project.xcworkspace/xcuserdata/
+iosApp/Frameworks/
+iosApp/build/
+iosApp/DerivedData/
+*.xcarchive
+*.ipa
+
+# Packaging outputs
+dist/
+SHA256SUMS
