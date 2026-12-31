@@ -1,1 +1,162 @@
 # CloseTalker
+
+CloseTalker is an offline-first, single-hop local radio messaging foundation built with a shared **Kotlin Multiplatform (`shared`)** core and thin native UI shells for **Android (`androidApp`, Jetpack Compose)** and **iOS (`iosApp`, SwiftUI)**.
+
+## Architecture & Guardrails
+
+- **Shared Core (`shared`)**: Pure Kotlin Multiplatform module targeting Android and iOS (`Shared.xcframework`, static). Defines platform-neutral interfaces for:
+  - Local identity storage (`com.closetalker.core.identity.LocalIdentityStore`)
+  - Direct peer discovery (`com.closetalker.core.discovery.PeerDiscoveryService`)
+  - Single-hop session state machine (`com.closetalker.core.session.SessionStateMachine`)
+  - Native radio transport adapters (`com.closetalker.core.transport.RadioTransportAdapter`)
+  - Runtime readiness & portable contract verifier (`com.closetalker.core.runtime.CloseTalkerRuntime`, `CoreContractVerifier`)
+- **Android Shell (`androidApp`)**: Jetpack Compose application packaged as a self-contained universal APK (no ABI/density splits, no Google Play dependency metadata). Explicitly excludes `android.permission.INTERNET` at manifest merge time (`tools:node="remove"`) and declares stubbed Bluetooth LE and local Wi-Fi permissions + lifecycle hooks.
+- **iOS Shell (`iosApp`)**: SwiftUI Xcode project linking the static `Shared.xcframework` with all runtime dependencies bundled locally inside the app archive. Declares stubbed Bluetooth (`NSBluetoothAlwaysUsageDescription`) and local Wi-Fi (`NSLocalNetworkUsageDescription`, `_closetalker._tcp`) keys + `scenePhase` lifecycle hooks.
+- **Strict Non-Goals / Guardrails**:
+  - Zero internet access, zero remote accounts, zero external servers, and zero cloud push notifications.
+  - Strictly single-hop direct peer communication (`hopCount == 1`, `maxHops == 1`); multi-hop mesh relaying is rejected by core contract.
+
+---
+
+## Prerequisites
+
+### Android (Linux / macOS / Windows)
+- JDK 17 or 21 (`JAVA_HOME` set)
+- Android SDK (`ANDROID_HOME` set) with Platform `android-35` and Build-Tools `35.0.0`
+
+### iOS (macOS only)
+- Xcode 15+ with iOS 16+ SDK
+- JDK 17 or 21 (for Gradle KMP XCFramework compilation)
+- Apple Configurator or Xcode for local device provisioning
+
+---
+
+## 1. Dependency Caching (One-Time Online Prep)
+
+Before disconnecting from the network, warm the local Gradle cache so all subsequent builds and tests run deterministically with `--offline`:
+
+```bash
+./gradlew \
+  :shared:testDebugUnitTest \
+  :androidApp:testDebugUnitTest \
+  :androidApp:assembleDebug \
+  :androidApp:assembleRelease
+```
+
+On macOS, also warm the Kotlin/Native iOS XCFramework cache:
+
+```bash
+./gradlew :shared:assembleSharedDebugXCFramework :shared:assembleSharedReleaseXCFramework
+```
+
+To use a portable offline Gradle cache directory (e.g., for air-gapped build machines), set `GRADLE_USER_HOME` before warming the cache:
+
+```bash
+export GRADLE_USER_HOME="$PWD/.gradle-offline-cache"
+./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:assembleRelease
+```
+
+---
+
+## 2. Offline Android Build, Signing & Checksum Verification
+
+### Local Release Signing (No Cloud Services)
+
+Generate a local signing keystore offline:
+
+```bash
+keytool -genkeypair -v \
+  -keystore closetalker-release.jks \
+  -alias closetalker \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Create `keystore.properties` in the repository root (gitignored) or export environment variables:
+
+```properties
+storeFile=closetalker-release.jks
+storePassword=<your-store-password>
+keyAlias=closetalker
+keyPassword=<your-key-password>
+```
+
+*(Alternatively set `CLOSETALKER_KEYSTORE_PATH`, `CLOSETALKER_KEYSTORE_PASSWORD`, `CLOSETALKER_KEY_ALIAS`, and `CLOSETALKER_KEY_PASSWORD`.)*
+
+### Deterministic Offline Build & Verification
+
+Run the offline verification script (builds universal APKs with `--offline`, runs `shared` and `androidApp` unit tests, verifies `android.permission.INTERNET` is absent via `aapt2`, and writes `dist/SHA256SUMS`):
+
+```bash
+./scripts/verify-offline-build.sh
+```
+
+Or run the commands manually:
+
+```bash
+./gradlew --offline :shared:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:assembleRelease
+sha256sum androidApp/build/outputs/apk/release/androidApp-release*.apk > SHA256SUMS
+```
+
+### Offline APK Sideloading (Disconnected Android Device)
+
+1. Verify the APK integrity before transfer:
+   ```bash
+   sha256sum -c dist/SHA256SUMS
+   ```
+2. Copy `androidApp-release.apk` (or `androidApp-debug.apk`) to the Android device via USB storage, SD card, or `adb`:
+   ```bash
+   adb install -r dist/androidApp-release.apk
+   ```
+   *(For direct file transfer without `adb`, copy the APK onto the phone, enable **Install unknown apps** for your file manager, and tap the APK to install.)*
+3. Enable **Airplane Mode** and launch **CloseTalker**. The app opens locally with zero network requests and displays the offline runtime readiness status.
+
+---
+
+## 3. Local iOS Build & Provisioning (macOS)
+
+All Kotlin Multiplatform runtime code is statically linked inside `Shared.xcframework`, so the resulting `.app` / `.xcarchive` requires zero dynamic remote downloads.
+
+### Build the Static XCFramework
+
+```bash
+# Offline once cached:
+./gradlew --offline :shared:assembleSharedDebugXCFramework :shared:assembleSharedReleaseXCFramework
+```
+
+### Run iOS Core Contract Tests (Simulator, Offline)
+
+```bash
+CLOSETALKER_OFFLINE_BUILD=1 xcodebuild test \
+  -project iosApp/iosApp.xcodeproj \
+  -scheme iosApp \
+  -destination 'platform=iOS Simulator,name=iPhone 16'
+```
+
+### Build a Local Signed Xcode Archive & Provision via Xcode or Apple Configurator
+
+1. Open `iosApp/iosApp.xcodeproj` in Xcode.
+2. Select the `iosApp` target -> **Signing & Capabilities**, select your local Apple Developer Team (or personal signing certificate), and ensure no Push Notifications or iCloud capabilities are enabled.
+3. Build an archive locally without cloud build services:
+   ```bash
+   CLOSETALKER_OFFLINE_BUILD=1 xcodebuild archive \
+     -project iosApp/iosApp.xcodeproj \
+     -scheme iosApp \
+     -configuration Release \
+     -destination 'generic/platform=iOS' \
+     -archivePath dist/CloseTalker.xcarchive
+   ```
+4. Export a locally signed `.ipa` via Xcode Organizer (Ad Hoc or Development distribution) and generate its SHA-256 checksum:
+   ```bash
+   shasum -a 256 dist/CloseTalker.ipa > dist/IOS_SHA256SUMS
+   ```
+5. Connect the compatible iOS device over USB and install via **Xcode -> Window -> Devices and Simulators** or **Apple Configurator** (drag and drop the `.ipa` onto the connected device).
+6. Enable **Airplane Mode** on the iOS device and launch **CloseTalker**.
+
+---
+
+## 4. Adding a New Radio Transport Adapter
+
+Developers integrating Bluetooth Low Energy, Wi-Fi Direct, or Wi-Fi Aware implement `com.closetalker.core.transport.RadioTransportAdapter` once per platform while sharing identity, discovery, and single-hop session logic:
+
+- **Android (Kotlin)**: Implement `RadioTransportAdapter` (see `androidApp/src/main/kotlin/com/closetalker/android/AndroidStubTransportAdapter.kt`) and register it with `CloseTalkerRuntime` in `RadioLifecycleObserver.createDefaultRuntime`.
+- **iOS (Swift)**: Conform to `Shared.RadioTransportAdapter` (see `iosApp/iosApp/RadioLifecycleManager.swift`) and pass it to `CloseTalkerRuntime` in `RadioLifecycleManager`.

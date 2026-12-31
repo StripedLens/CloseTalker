@@ -1,0 +1,236 @@
+package com.closetalker.core.runtime
+
+import com.closetalker.core.discovery.DiscoveredPeer
+import com.closetalker.core.discovery.DiscoveryState
+import com.closetalker.core.discovery.PeerDiscoveryListener
+import com.closetalker.core.discovery.RadioMedium
+import com.closetalker.core.discovery.StubPeerDiscoveryService
+import com.closetalker.core.identity.InMemoryIdentityStore
+import com.closetalker.core.identity.LocalIdentity
+import com.closetalker.core.identity.LocalIdentityStore
+import com.closetalker.core.platformName
+import com.closetalker.core.session.DefaultSingleHopSessionManager
+import com.closetalker.core.session.SessionStateMachine
+import com.closetalker.core.session.SessionStatus
+import com.closetalker.core.session.SingleHopSession
+import com.closetalker.core.transport.RadioTransportAdapter
+import com.closetalker.core.transport.StubRadioTransportAdapter
+import com.closetalker.core.transport.TransportCapability
+import com.closetalker.core.transport.TransportFrame
+import com.closetalker.core.transport.TransportStatus
+
+/**
+ * Snapshot of CloseTalker's offline runtime readiness displayed by native Android and iOS shells.
+ */
+data class RuntimeReadiness(
+    val platformName: String,
+    val offlineOnlyMode: Boolean,
+    val singleHopOnly: Boolean,
+    val cloudPushDisabled: Boolean,
+    val identityInitialized: Boolean,
+    val activeSessionCount: Int,
+    val isForeground: Boolean,
+    val registeredTransports: List<TransportCapability>,
+    val summaryStatus: String,
+)
+
+/**
+ * Shared runtime coordinator owned by the native Android and iOS application shells.
+ * Performs zero network calls and enforces single-hop offline-only invariants.
+ */
+class CloseTalkerRuntime(
+    val identityStore: LocalIdentityStore = InMemoryIdentityStore(),
+    val sessionManager: SessionStateMachine = DefaultSingleHopSessionManager(),
+    transports: List<RadioTransportAdapter> = emptyList(),
+) {
+    private val transportAdapters = transports.toMutableList()
+    private var foreground: Boolean = false
+
+    fun registerTransport(adapter: RadioTransportAdapter) {
+        if (transportAdapters.none { it.medium == adapter.medium }) {
+            transportAdapters.add(adapter)
+        }
+    }
+
+    fun registeredAdapters(): List<RadioTransportAdapter> = transportAdapters.toList()
+
+    fun onForeground() {
+        foreground = true
+        transportAdapters.forEach { adapter ->
+            if (adapter.capability().isReady) {
+                adapter.start()
+            }
+        }
+    }
+
+    fun onBackground() {
+        foreground = false
+        transportAdapters.forEach { adapter ->
+            if (adapter.status == TransportStatus.ACTIVE) {
+                adapter.stop()
+            }
+        }
+    }
+
+    fun readiness(): RuntimeReadiness {
+        val capabilities = transportAdapters.map { it.capability() }
+        val identityReady = identityStore.hasIdentity()
+        val summary = when {
+            !identityReady -> "Offline runtime ready (local identity pending)"
+            capabilities.isEmpty() -> "Offline runtime ready (no radio adapters registered)"
+            capabilities.any { it.isReady } -> "Offline runtime ready (local radios available)"
+            else -> "Offline runtime ready (awaiting radio permissions)"
+        }
+        return RuntimeReadiness(
+            platformName = platformName(),
+            offlineOnlyMode = true,
+            singleHopOnly = true,
+            cloudPushDisabled = true,
+            identityInitialized = identityReady,
+            activeSessionCount = sessionManager.activeSessions().size,
+            isForeground = foreground,
+            registeredTransports = capabilities,
+            summaryStatus = summary,
+        )
+    }
+}
+
+/**
+ * Outcome of executing the portable shared core contract verification suite.
+ */
+data class ContractVerificationReport(
+    val passed: Boolean,
+    val checksRun: Int,
+    val failures: List<String>,
+)
+
+/**
+ * Portable contract verifier callable from Kotlin unit tests (commonTest / androidApp)
+ * and Swift XCTest suites (iosAppTests) without any network access.
+ */
+object CoreContractVerifier {
+    fun runAll(): ContractVerificationReport {
+        val failures = mutableListOf<String>()
+        var checks = 0
+
+        fun check(name: String, condition: Boolean) {
+            checks += 1
+            if (!condition) {
+                failures.add(name)
+            }
+        }
+
+        // 1. Local identity store offline round-trip
+        val identityStore = InMemoryIdentityStore()
+        check("identity_initially_empty", !identityStore.hasIdentity())
+        val identity = LocalIdentity(
+            deviceId = "local-device-001",
+            displayName = "Field Radio 1",
+            publicKeyFingerprint = "SHA256:DEMO-LOCAL-KEY",
+            createdAtEpochMs = 1_700_000_000_000L,
+        )
+        identityStore.saveIdentity(identity)
+        check("identity_saved", identityStore.getIdentity() == identity)
+
+        // 2. Peer discovery single-hop contract
+        val discovery = StubPeerDiscoveryService()
+        var discoveredCount = 0
+        var lastState = discovery.state
+        val listener = object : PeerDiscoveryListener {
+            override fun onPeerDiscovered(peer: DiscoveredPeer) {
+                discoveredCount += 1
+            }
+
+            override fun onPeerLost(peerId: String) = Unit
+
+            override fun onDiscoveryStateChanged(state: DiscoveryState) {
+                lastState = state
+            }
+        }
+        check("discovery_starts", discovery.startDiscovery(listener))
+        check("discovery_active_state", lastState == DiscoveryState.ACTIVE)
+        val peer = DiscoveredPeer(
+            peerId = "peer-002",
+            displayName = "Nearby Handset",
+            medium = RadioMedium.BLUETOOTH_LE,
+            signalStrengthDbm = -58,
+            lastSeenEpochMs = 1_700_000_001_000L,
+            isDirectNeighbor = true,
+        )
+        discovery.simulatePeerFound(peer)
+        check("discovery_peer_recorded", discoveredCount == 1 && discovery.currentPeers().size == 1)
+
+        // 3. Single-hop session state machine contract
+        val sessions = DefaultSingleHopSessionManager()
+        val opened = sessions.openSession(identity.deviceId, peer)
+        check("session_connecting", opened.status == SessionStatus.CONNECTING && opened.hopCount == 1)
+        val connected = sessions.markConnected(opened.sessionId)
+        check("session_connected", connected.status == SessionStatus.CONNECTED)
+        check("session_active_count", sessions.activeSessions().size == 1)
+
+        // 4. Multi-hop rejection guardrail
+        val rejectedMultiHopSession = runCatching {
+            SingleHopSession(
+                sessionId = "invalid-hop",
+                localDeviceId = identity.deviceId,
+                remotePeerId = peer.peerId,
+                medium = RadioMedium.BLUETOOTH_LE,
+                status = SessionStatus.CONNECTING,
+                hopCount = 2,
+            )
+        }.isFailure
+        check("reject_multihop_session", rejectedMultiHopSession)
+
+        val rejectedMultiHopFrame = runCatching {
+            TransportFrame(
+                sessionId = connected.sessionId,
+                senderId = identity.deviceId,
+                recipientId = peer.peerId,
+                payload = "ping".encodeToByteArray(),
+                maxHops = 3,
+            )
+        }.isFailure
+        check("reject_multihop_frame", rejectedMultiHopFrame)
+
+        // 5. Radio transport adapter lifecycle & frame send
+        val adapter = StubRadioTransportAdapter(
+            medium = RadioMedium.BLUETOOTH_LE,
+            supportedByHardware = true,
+            permissionGranted = true,
+            radioEnabled = true,
+        )
+        val runtime = CloseTalkerRuntime(
+            identityStore = identityStore,
+            sessionManager = sessions,
+            transports = listOf(adapter),
+        )
+        runtime.onForeground()
+        check("adapter_started_on_foreground", adapter.status == TransportStatus.ACTIVE)
+
+        val frame = TransportFrame.fromUtf8(
+            sessionId = connected.sessionId,
+            senderId = identity.deviceId,
+            recipientId = peer.peerId,
+            text = "offline-hello",
+        )
+        check("transport_sends_single_hop_frame", adapter.sendFrame(frame))
+        check("transport_recorded_utf8", adapter.recordedFrames().single().payloadAsUtf8() == "offline-hello")
+
+        val readiness = runtime.readiness()
+        check("runtime_offline_only", readiness.offlineOnlyMode && readiness.singleHopOnly && readiness.cloudPushDisabled)
+
+        runtime.onBackground()
+        check("adapter_paused_on_background", adapter.status == TransportStatus.PAUSED)
+
+        val closed = sessions.closeSession(connected.sessionId)
+        check("session_terminated", closed.status == SessionStatus.TERMINATED && sessions.activeSessions().isEmpty())
+        discovery.stopDiscovery()
+        check("discovery_stopped", discovery.state == DiscoveryState.IDLE)
+
+        return ContractVerificationReport(
+            passed = failures.isEmpty(),
+            checksRun = checks,
+            failures = failures,
+        )
+    }
+}
