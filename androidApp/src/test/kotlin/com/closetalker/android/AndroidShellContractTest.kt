@@ -215,4 +215,50 @@ class AndroidShellContractTest {
 
         assertFalse((ble35 + wifi35 + ble30 + wifi32).contains("android.permission.INTERNET"))
     }
+
+    @Test
+    fun androidEdgeToEdgeAndWindowInsetsConfiguredAcrossAllScreens() {
+        val manifestXml = File("src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            manifestXml.contains("android:windowSoftInputMode=\"adjustResize\""),
+            "MainActivity must declare android:windowSoftInputMode=\"adjustResize\" for reliable IME insets",
+        )
+
+        val mainActivitySource = File("src/main/kotlin/com/closetalker/android/MainActivity.kt").readText()
+        assertTrue(
+            mainActivitySource.contains("enableEdgeToEdge("),
+            "MainActivity.onCreate must call enableEdgeToEdge()",
+        )
+        assertTrue(
+            mainActivitySource.contains("SystemBarStyle.light("),
+            "MainActivity must configure light system bar styles matching the light theme",
+        )
+        assertTrue(
+            mainActivitySource.indexOf("enableEdgeToEdge(") < mainActivitySource.indexOf("super.onCreate("),
+            "enableEdgeToEdge() should be called before super.onCreate()",
+        )
+
+        val insetsSource = File("src/main/kotlin/com/closetalker/android/ui/EdgeToEdgeInsets.kt").readText()
+        assertTrue(insetsSource.contains("WindowInsets.systemBars"))
+        assertTrue(insetsSource.contains("WindowInsets.displayCutout"))
+        assertTrue(insetsSource.contains("WindowInsets.ime"))
+
+        val appSource = File("src/main/kotlin/com/closetalker/android/ui/CloseTalkerApp.kt").readText()
+        assertTrue(appSource.contains("contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets"))
+        assertTrue(appSource.contains("windowInsetsPadding(CloseTalkerWindowInsets.topBarInsets)"))
+        assertTrue(appSource.contains("windowInsetsPadding(CloseTalkerWindowInsets.bottomBarInsets)"))
+        assertTrue(appSource.contains(".consumeWindowInsets(innerPadding)"))
+        assertTrue(appSource.contains(".imePadding()"))
+
+        val onboardingSource = File("src/main/kotlin/com/closetalker/android/ui/OnboardingScreen.kt").readText()
+        assertTrue(onboardingSource.contains("contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets"))
+        assertTrue(onboardingSource.contains("windowInsetsPadding(CloseTalkerWindowInsets.bottomBarWithImeInsets)"))
+        assertTrue(onboardingSource.contains(".consumeWindowInsets(innerPadding)"))
+
+        val identityCardSource = File("src/main/kotlin/com/closetalker/android/ui/IdentityCardSheet.kt").readText()
+        assertTrue(identityCardSource.contains("contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets"))
+        assertTrue(identityCardSource.contains("windowInsetsPadding(CloseTalkerWindowInsets.topBarInsets)"))
+        assertTrue(identityCardSource.contains(".consumeWindowInsets(innerPadding)"))
+        assertTrue(identityCardSource.contains(".imePadding()"))
+    }
 }

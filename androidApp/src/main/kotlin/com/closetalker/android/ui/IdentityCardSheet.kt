@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -98,29 +102,47 @@ fun IdentityCardScreen(
 
     Scaffold(
         containerColor = CloseTalkerColors.Surface,
+        contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets,
+        topBar = {
+            Surface(
+                color = CloseTalkerColors.Surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(CloseTalkerWindowInsets.topBarInsets)
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Local Identity Card",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = CloseTalkerColors.OnSurface,
+                        )
+                        TextButton(onClick = onClose) {
+                            Text("Done", color = CloseTalkerColors.PrimaryContainer)
+                        }
+                    }
+                    HorizontalDivider(
+                        color = CloseTalkerColors.OutlineVariant.copy(alpha = 0.5f),
+                    )
+                }
+            }
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Local Identity Card",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = CloseTalkerColors.OnSurface,
-                )
-                TextButton(onClick = onClose) {
-                    Text("Done", color = CloseTalkerColors.PrimaryContainer)
-                }
-            }
 
             // QR Code & Peer Code Card
             Column(
