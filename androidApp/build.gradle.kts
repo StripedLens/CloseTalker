@@ -33,6 +33,59 @@ val allowUnsignedRelease =
     (providers.gradleProperty("allowUnsignedRelease").orNull?.equals("true", ignoreCase = true) == true) ||
         (System.getenv("CLOSETALKER_ALLOW_UNSIGNED_RELEASE")?.equals("true", ignoreCase = true) == true)
 
+fun versionProp(propKey: String, envKey: String): String? =
+    providers.gradleProperty(propKey).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val rawVersionNameOverride = versionProp("versionName", "CLOSETALKER_VERSION_NAME")
+val rawVersionCodeOverride = versionProp("versionCode", "CLOSETALKER_VERSION_CODE")
+
+val semverPattern = Regex("^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$")
+
+val resolvedVersionName = rawVersionNameOverride?.let { raw ->
+    if (raw.startsWith("v") && semverPattern.matches(raw)) raw.removePrefix("v") else raw
+} ?: "0.1.0-foundation"
+
+val resolvedVersionCode = when {
+    rawVersionCodeOverride != null -> {
+        val parsed = rawVersionCodeOverride.toIntOrNull()
+        if (parsed == null || parsed <= 0) {
+            throw GradleException(
+                "Invalid versionCode '$rawVersionCodeOverride': must be a positive integer.",
+            )
+        }
+        parsed
+    }
+    rawVersionNameOverride != null -> {
+        val match = semverPattern.matchEntire(resolvedVersionName)
+            ?: throw GradleException(
+                "Cannot derive versionCode from non-semver versionName '$resolvedVersionName'. " +
+                    "Use semantic versioning (e.g. 0.1.0 or 1.2.3-rc.1) or pass -PversionCode=<positive-int>.",
+            )
+        val major = match.groupValues[1].toIntOrNull()
+            ?: throw GradleException("Major version out of Int range in '$resolvedVersionName'.")
+        val minor = match.groupValues[2].toIntOrNull()
+            ?: throw GradleException("Minor version out of Int range in '$resolvedVersionName'.")
+        val patch = match.groupValues[3].toIntOrNull()
+            ?: throw GradleException("Patch version out of Int range in '$resolvedVersionName'.")
+        if (major > 209999 || minor > 99 || patch > 99) {
+            throw GradleException(
+                "Cannot derive versionCode from '$resolvedVersionName' (requires major <= 209999, minor <= 99, patch <= 99). " +
+                    "Pass -PversionCode=<positive-int> explicitly.",
+            )
+        }
+        val derived = major * 10000 + minor * 100 + patch
+        if (derived <= 0) {
+            throw GradleException(
+                "Derived versionCode from '$resolvedVersionName' must be >= 1. " +
+                    "Use a version > 0.0.0 or pass -PversionCode=<positive-int> explicitly.",
+            )
+        }
+        derived
+    }
+    else -> 1
+}
+
 val missingReleaseSigningProps = buildList {
     if (releaseStoreFile.isNullOrBlank()) add("storeFile / CLOSETALKER_KEYSTORE_PATH")
     if (releaseStorePassword.isNullOrBlank()) add("storePassword / CLOSETALKER_KEYSTORE_PASSWORD")
@@ -47,14 +100,15 @@ val missingReleaseKeystorePath = if (!releaseStoreFile.isNullOrBlank() && !hasVa
 
 android {
     namespace = "com.closetalker.android"
-    compileSdk = 35
+    compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.closetalker.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-foundation"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
     }
 
     // Produce a self-contained universal APK for offline sideloading (no ABI splits).
@@ -108,14 +162,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -166,6 +222,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

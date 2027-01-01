@@ -142,6 +142,62 @@ sha256sum androidApp/build/outputs/apk/release/androidApp-release.apk > SHA256SU
    *(For direct file transfer without `adb`, copy the APK onto the phone, enable **Install unknown apps** for your file manager, and tap the APK to install.)*
 3. Enable **Airplane Mode** and launch **CloseTalker**. The app opens locally with zero network requests and displays the offline runtime readiness status.
 
+### Publishing Signed Android Releases (GitHub Releases)
+
+`.github/workflows/release-apk.yml` builds, tests, signs, verifies, and publishes versioned release APKs (`CloseTalker-<version>.apk` + `SHA256SUMS`) to GitHub Releases.
+
+#### 1. Configure Repository Signing Secrets (One-Time Maintainer Setup)
+
+Base64-encode your local `.jks` / `.keystore` file **without line wraps**:
+
+- **macOS:**
+  ```bash
+  base64 -i closetalker-release.jks | tr -d '\n'
+  ```
+- **Linux:**
+  ```bash
+  base64 -w 0 closetalker-release.jks
+  ```
+
+Add the following four Repository Secrets in GitHub (**Settings -> Secrets and variables -> Actions -> New repository secret**):
+
+| Secret Name | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Single-line base64 output from the command above |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password (`storePassword`) |
+| `ANDROID_KEY_ALIAS` | Signing key alias (`keyAlias`, e.g. `closetalker`) |
+| `ANDROID_KEY_PASSWORD` | Signing key password (`keyPassword`; for PKCS12 keystores on modern JDKs, use the same value as `ANDROID_KEYSTORE_PASSWORD`) |
+
+*(If any of these secrets are missing, the release workflow fails closed with an actionable error listing the missing secret names.)*
+
+#### 2. Cut a Release
+
+- **Option A — Push a semantic version tag (`vX.Y.Z` or `vX.Y.Z-rc.1`):**
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+- **Option B — Manual workflow trigger:**
+  Open **Actions -> Release Signed Android APK -> Run workflow**, enter a semantic version tag (e.g. `v0.1.0`), and start the run.
+
+The workflow validates the version format, runs unit tests and `./scripts/check-offline-manifest.sh`, derives Android `versionCode` deterministically (`major * 10000 + minor * 100 + patch`), builds and signs `:androidApp:assembleRelease`, verifies `android.permission.INTERNET` is absent via `aapt2`, verifies the signature via `apksigner verify --verbose`, deletes the temporary keystore file, and publishes `CloseTalker-<version>.apk` and `SHA256SUMS` to GitHub Releases.
+
+For local versioned builds, you can pass `-PversionName=0.1.0` (and optionally `-PversionCode=100`, or `CLOSETALKER_VERSION_NAME` / `CLOSETALKER_VERSION_CODE`) to `./gradlew`.
+
+#### 3. Verify a Downloaded Release APK
+
+Download both `CloseTalker-<version>.apk` and `SHA256SUMS` from the GitHub Release into the same directory, then verify integrity and signature before sideloading:
+
+```bash
+# Verify SHA-256 checksum (Linux):
+sha256sum -c SHA256SUMS
+# Or on macOS:
+shasum -a 256 -c SHA256SUMS
+
+# Verify APK signature and inspect signing certificate:
+apksigner verify --verbose --print-certs CloseTalker-v0.1.0.apk
+```
+
 ---
 
 ## 3. Local iOS Build & Provisioning (macOS)

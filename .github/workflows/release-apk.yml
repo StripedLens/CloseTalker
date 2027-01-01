@@ -1,0 +1,279 @@
+name: Release Signed Android APK
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version tag to release (e.g. v0.1.0 or v0.1.0-rc.1)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-apk-${{ github.ref }}-${{ inputs.version || 'tag' }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-sign:
+    name: Build, Verify & Sign Release APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version_tag: ${{ steps.resolve-version.outputs.version_tag }}
+      version_name: ${{ steps.resolve-version.outputs.version_name }}
+      is_prerelease: ${{ steps.resolve-version.outputs.is_prerelease }}
+      apk_filename: ${{ steps.stage-assets.outputs.apk_filename }}
+    steps:
+      - name: Resolve and validate release version
+        id: resolve-version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version_tag="$INPUT_VERSION"
+          else
+            version_tag="$REF_NAME"
+          fi
+
+          if [[ ! "$version_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "ERROR: Invalid release version '$version_tag'." >&2
+            echo "Expected semantic version tag matching vMAJOR.MINOR.PATCH (optional -prerelease), e.g. v0.1.0 or v1.2.3-rc.1." >&2
+            exit 1
+          fi
+
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          prerelease="${BASH_REMATCH[4]}"
+
+          if [ "$major" -gt 209999 ] || [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "ERROR: Version '$version_tag' exceeds automatic versionCode range (major <= 209999, minor <= 99, patch <= 99)." >&2
+            exit 1
+          fi
+
+          version_code=$(( major * 10000 + minor * 100 + patch ))
+          if [ "$version_code" -le 0 ]; then
+            echo "ERROR: Derived Android versionCode for '$version_tag' must be >= 1." >&2
+            exit 1
+          fi
+
+          version_name="${version_tag#v}"
+          is_prerelease="false"
+          if [ -n "$prerelease" ]; then
+            is_prerelease="true"
+          fi
+
+          echo "Resolved release tag: $version_tag (versionName=$version_name, versionCode=$version_code, prerelease=$is_prerelease)"
+          {
+            echo "version_tag=$version_tag"
+            echo "version_name=$version_name"
+            echo "is_prerelease=$is_prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Validate required signing secrets
+        env:
+          HAS_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ "$HAS_KEYSTORE_BASE64" = "true" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ "$HAS_KEYSTORE_PASSWORD" = "true" ] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ "$HAS_KEY_ALIAS" = "true" ] || missing+=("ANDROID_KEY_ALIAS")
+          [ "$HAS_KEY_PASSWORD" = "true" ] || missing+=("ANDROID_KEY_PASSWORD")
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required GitHub Actions signing secret(s): ${missing[*]}" >&2
+            echo "Configure these secrets under Settings -> Secrets and variables -> Actions." >&2
+            echo "See README.md ('Publishing Signed Android Releases') for setup instructions." >&2
+            exit 1
+          fi
+          echo "OK: All required signing secrets are configured."
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify AndroidManifest offline guardrail
+        run: ./scripts/check-offline-manifest.sh
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+
+      - name: Decode Android release keystore to temporary file
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          keystore_path="${RUNNER_TEMP}/closetalker-release.keystore"
+          rm -f "$keystore_path"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore_path"
+          if [ ! -s "$keystore_path" ]; then
+            echo "ERROR: Decoded keystore file is empty. Verify ANDROID_KEYSTORE_BASE64 contains valid base64 data." >&2
+            exit 1
+          fi
+          chmod 600 "$keystore_path"
+          echo "OK: Decoded release keystore to temporary runner path."
+
+      - name: Run unit tests and assemble signed release APK
+        env:
+          VERSION_NAME: ${{ steps.resolve-version.outputs.version_name }}
+          CLOSETALKER_KEYSTORE_PATH: ${{ runner.temp }}/closetalker-release.keystore
+          CLOSETALKER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CLOSETALKER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CLOSETALKER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew \
+            -PversionName="$VERSION_NAME" \
+            :shared:testDebugUnitTest \
+            :androidApp:testDebugUnitTest \
+            :androidApp:assembleRelease
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "${RUNNER_TEMP}/closetalker-release.keystore"
+
+      - name: Verify release APK permissions and signature
+        run: |
+          set -euo pipefail
+          apk_path="androidApp/build/outputs/apk/release/androidApp-release.apk"
+          if [ ! -f "$apk_path" ]; then
+            echo "ERROR: Expected signed release APK not found at $apk_path." >&2
+            exit 1
+          fi
+
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          AAPT2_BIN="$(find "$sdk_root/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${AAPT2_BIN:-}" ] || [ ! -x "$AAPT2_BIN" ]; then
+            echo "ERROR: aapt2 not found under $sdk_root/build-tools" >&2
+            exit 1
+          fi
+
+          APKSIGNER_BIN="$(find "$sdk_root/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${APKSIGNER_BIN:-}" ] || [ ! -x "$APKSIGNER_BIN" ]; then
+            echo "ERROR: apksigner not found under $sdk_root/build-tools" >&2
+            exit 1
+          fi
+
+          echo "==> Verifying permissions in $apk_path"
+          perms="$("$AAPT2_BIN" dump permissions "$apk_path")"
+          echo "$perms"
+          if echo "$perms" | grep -q "android.permission.INTERNET"; then
+            echo "ERROR: Forbidden permission android.permission.INTERNET found in $apk_path" >&2
+            exit 1
+          fi
+
+          echo "==> Verifying APK signature with apksigner"
+          "$APKSIGNER_BIN" verify --verbose "$apk_path"
+
+      - name: Stage versioned APK and generate SHA256SUMS
+        id: stage-assets
+        env:
+          VERSION_TAG: ${{ steps.resolve-version.outputs.version_tag }}
+        run: |
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/release-assets"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          apk_filename="CloseTalker-${VERSION_TAG}.apk"
+          cp "androidApp/build/outputs/apk/release/androidApp-release.apk" "${stage_dir}/${apk_filename}"
+
+          (
+            cd "$stage_dir"
+            sha256sum "$apk_filename" > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+          echo "apk_filename=$apk_filename" >> "$GITHUB_OUTPUT"
+
+      - name: Upload staged release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-apk-assets
+          path: |
+            ${{ runner.temp }}/release-assets/CloseTalker-*.apk
+            ${{ runner.temp }}/release-assets/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-and-sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-apk-assets
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Verify staged checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_TAG: ${{ needs.build-and-sign.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.build-and-sign.outputs.is_prerelease }}
+          APK_FILENAME: ${{ needs.build-and-sign.outputs.apk_filename }}
+          RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/release-assets"
+          cd "$stage_dir"
+          sha256sum -c SHA256SUMS
+
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          cat > "$notes_file" <<EOF
+          ### Signed Offline Android APK
+
+          - **APK:** \`${APK_FILENAME}\`
+          - **Checksums:** \`SHA256SUMS\`
+          - **Offline guardrail:** Verified \`android.permission.INTERNET\` is absent via \`aapt2\`.
+          - **Signature:** Verified via \`apksigner verify --verbose\`.
+
+          #### Verify Download
+          \`\`\`bash
+          sha256sum -c SHA256SUMS
+          apksigner verify --verbose --print-certs "${APK_FILENAME}"
+          \`\`\`
+          EOF
+
+          if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
+            echo "Release $VERSION_TAG already exists; uploading updated assets..."
+            gh release upload "$VERSION_TAG" "$APK_FILENAME" SHA256SUMS --clobber
+          else
+            create_args=(
+              "$VERSION_TAG"
+              "$APK_FILENAME"
+              SHA256SUMS
+              --target "$RELEASE_TARGET"
+              --title "CloseTalker ${VERSION_TAG}"
+              --notes-file "$notes_file"
+              --generate-notes
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
