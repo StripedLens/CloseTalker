@@ -12,7 +12,8 @@
 		C10000000000000000000003 /* RadioLifecycleManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* RadioLifecycleManager.swift */; };
 		C10000000000000000000008 /* IosIdentityStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* IosIdentityStorage.swift */; };
 		C10000000000000000000009 /* IosSqliteDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* IosSqliteDriver.swift */; };
-		C1000000000000000000000A /* IosCryptoKitBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* IosCryptoKitBridge.swift */; };
+		C1000000000000000000000A /* IosCoreBluetoothDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* IosCoreBluetoothDriver.swift */; };
+		C1000000000000000000000B /* IosCryptoKitBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* IosCryptoKitBridge.swift */; };
 		C10000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Assets.xcassets */; };
 		C10000000000000000000005 /* Shared.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* Shared.xcframework */; };
 		C10000000000000000000006 /* CoreContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* CoreContractTests.swift */; };
@@ -42,6 +43,7 @@
 		B10000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000000000000000000008 /* CoreContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreContractTests.swift; sourceTree = "<group>"; };
 		B10000000000000000000009 /* Shared.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Shared.xcframework; path = Frameworks/Shared.xcframework; sourceTree = "<group>"; };
+		B10000000000000000000010 /* IosCoreBluetoothDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IosCoreBluetoothDriver.swift; path = Transport/IosCoreBluetoothDriver.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -83,6 +85,7 @@
 				B1000000000000000000000A /* IosIdentityStorage.swift */,
 				B1000000000000000000000B /* IosSqliteDriver.swift */,
 				B1000000000000000000000C /* IosCryptoKitBridge.swift */,
+				B10000000000000000000010 /* IosCoreBluetoothDriver.swift */,
 				B10000000000000000000007 /* Assets.xcassets */,
 				B10000000000000000000006 /* Info.plist */,
 			);
@@ -241,7 +244,8 @@
 				C10000000000000000000003 /* RadioLifecycleManager.swift in Sources */,
 				C10000000000000000000008 /* IosIdentityStorage.swift in Sources */,
 				C10000000000000000000009 /* IosSqliteDriver.swift in Sources */,
-				C1000000000000000000000A /* IosCryptoKitBridge.swift in Sources */,
+				C1000000000000000000000A /* IosCoreBluetoothDriver.swift in Sources */,
+				C1000000000000000000000B /* IosCryptoKitBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

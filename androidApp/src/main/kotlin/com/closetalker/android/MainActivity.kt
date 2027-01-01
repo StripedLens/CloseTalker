@@ -23,6 +23,8 @@ import com.closetalker.core.onboarding.RadioPermissionGroup
 import com.closetalker.core.onboarding.RadioPermissionState
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.runtime.RuntimeReadiness
+import com.closetalker.core.transport.LinkHealthListener
+import com.closetalker.core.transport.LinkHealthSnapshot
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -49,6 +51,9 @@ class MainActivity : ComponentActivity() {
                 else -> RadioPermissionState.DENIED_PERMANENTLY
             }
             onboardingState.value = coordinator.updateRadioPermission(group, newState)
+            if (allGranted) {
+                runtime.onForeground()
+            }
             refreshUiState()
         }
 
@@ -76,6 +81,16 @@ class MainActivity : ComponentActivity() {
         readinessState = mutableStateOf(runtime.readiness())
         onboardingState = mutableStateOf(coordinator.currentState())
         chatSnapshotState = mutableStateOf(controller.snapshot())
+
+        runtime.transportCoordinator?.addLinkHealthListener(
+            object : LinkHealthListener {
+                override fun onLinkHealthChanged(snapshot: LinkHealthSnapshot) {
+                    runOnUiThread {
+                        readinessState.value = runtime.readiness()
+                    }
+                }
+            },
+        )
 
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
@@ -162,6 +177,7 @@ class MainActivity : ComponentActivity() {
         val perms = RadioLifecycleObserver.runtimePermissionsFor(group)
         if (perms.isEmpty() || RadioLifecycleObserver.hasGroupPermissions(this, group)) {
             onboardingState.value = coordinator.updateRadioPermission(group, RadioPermissionState.GRANTED)
+            runtime.onForeground()
             refreshUiState()
             return
         }

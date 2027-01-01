@@ -160,3 +160,40 @@ Developers integrating Bluetooth Low Energy, Wi-Fi Direct, or Wi-Fi Aware implem
 
 - **Android (Kotlin)**: Implement `RadioTransportAdapter` (see `androidApp/src/main/kotlin/com/closetalker/android/AndroidStubTransportAdapter.kt`) and register it with `CloseTalkerRuntime` in `RadioLifecycleObserver.createDefaultRuntime`.
 - **iOS (Swift)**: Conform to `Shared.RadioTransportAdapter` (see `iosApp/iosApp/RadioLifecycleManager.swift`) and pass it to `CloseTalkerRuntime` in `RadioLifecycleManager`.
+
+---
+
+## 5. Security, Pre-Commit Hooks & Repository Governance
+
+CloseTalker enforces defense-in-depth checks both locally before commit creation and server-side in GitHub Actions (`.github/workflows/ci-security.yml`).
+
+### Local Pre-Commit Setup (One-Time Online Install, Offline Thereafter)
+
+1. Configure your GitHub noreply email locally so personal email PII never enters public git history (find your address at **GitHub -> Settings -> Emails**):
+   ```bash
+   git config --local user.email "<ID>+<username>@users.noreply.github.com"
+   ```
+2. Install [`pre-commit`](https://pre-commit.com/) and activate the repository hooks once while online:
+   ```bash
+   pre-commit install
+   pre-commit run --all-files
+   ```
+3. Once installed, all hooks (`gitleaks`, `detect-private-key`, `check-merge-conflict`, `scripts/check-commit-email.sh`, and `scripts/check-offline-manifest.sh`) run completely offline on every `git commit`.
+
+### Maintainer Setup: GitHub `main` Branch Ruleset & Auto-Merge
+
+Because GitHub repository settings cannot be modified via pull request, maintainers must configure the following once in the GitHub UI (**Settings**):
+
+1. **Create a `main` Branch Ruleset** (**Settings -> Rules -> Rulesets -> New branch ruleset**):
+   - Target branch: `main` (Enforcement status: **Active**).
+   - Enable **Restrict deletions** and **Block force pushes**.
+   - Enable **Require a pull request before merging**.
+   - Enable **Require status checks to pass** and add these exact required status checks from `.github/workflows/ci-security.yml`:
+     - `Build & Test`
+     - `Secret Scan (Gitleaks)`
+     - `Commit Email Privacy`
+     - `Offline Permission Guardrail`
+2. **Confirm Auto-Merge & GitHub Actions Permissions**:
+   - Under **Settings -> General -> Pull Requests**, ensure **Allow auto-merge** and **Allow squash merging** are enabled.
+   - Under **Settings -> Actions -> General -> Workflow permissions**, ensure workflows can use scoped `contents: write` and `pull-requests: write` permissions so `.github/workflows/auto-merge.yml` can automatically enable squash auto-merge on eligible same-repository (non-fork, non-draft) pull requests.
+

@@ -1,0 +1,31 @@
+# Pre-commit hooks for CloseTalker.
+# Install once while online: `pre-commit install`
+# Once installed, all hooks execute completely offline.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-merge-conflict
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: commit-email-privacy
+        name: Check commit email privacy (GitHub noreply)
+        entry: scripts/check-commit-email.sh
+        language: script
+        always_run: true
+        pass_filenames: false
+
+      - id: offline-permission-guardrail
+        name: Verify Android offline permission guardrail
+        entry: scripts/check-offline-manifest.sh
+        language: script
+        files: (^androidApp/src/main/AndroidManifest\.xml$|^scripts/verify-offline-build\.sh$|AndroidManifest\.xml$)
+        pass_filenames: false

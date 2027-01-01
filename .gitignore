@@ -1,13 +1,21 @@
 # Gradle
 .gradle/
+.gradle-offline-cache/
 **/build/
 local.properties
 *.hprof
 
-# Android / Signing
+# Android / Signing / Certificates
 *.jks
 *.keystore
 keystore.properties
+*.p12
+*.pem
+*.mobileprovision
+
+# Environment / Secrets
+.env
+.env.*
 
 # IDE
 .idea/

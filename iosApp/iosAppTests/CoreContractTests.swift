@@ -23,7 +23,8 @@ final class CoreContractTests: XCTestCase {
         let runtime = CloseTalkerRuntime(
             identityStore: InMemoryIdentityStore(initialIdentity: nil),
             sessionManager: DefaultSingleHopSessionManager(),
-            transports: [adapter]
+            transports: [adapter],
+            transportCoordinator: nil
         )
 
         runtime.onForeground()
@@ -44,6 +45,31 @@ final class CoreContractTests: XCTestCase {
 
         runtime.onBackground()
         XCTAssertEqual(adapter.status, .paused)
+    }
+
+    func testIosCoreBluetoothDriverConformsToPluggableRadioDriverContract() {
+        let bleDriver = IosCoreBluetoothDriver()
+        XCTAssertEqual(bleDriver.medium, .bluetoothLe)
+        XCTAssertFalse(bleDriver.isHighPower)
+        XCTAssertEqual(bleDriver.driverCapability().supportsBleL2cap, true)
+        XCTAssertEqual(bleDriver.driverCapability().supportsBleCodedPhy, false)
+
+        let coordinator = TransportCoordinator(
+            localDeviceId: "ios-test-device",
+            localPlatform: "ios",
+            sessionManager: DefaultSingleHopSessionManager(),
+            discoveryConfig: DiscoveryWindowConfig(
+                scanWindowMs: 2_000,
+                scanIntervalMs: 8_000,
+                advertiseIntervalMs: 1_000,
+                wifiIdleTimeoutMs: 15_000
+            ),
+            initialDrivers: [bleDriver]
+        )
+        XCTAssertEqual(coordinator.registeredDrivers().count, 1)
+        let localCaps = coordinator.localCapabilityDescriptor()
+        XCTAssertEqual(localCaps.platform, "ios")
+        XCTAssertTrue(localCaps.supportedMedia.contains(.bluetoothLe))
     }
 
     func testSingleHopDirectChatAndAckDeliveryOffline() {
