@@ -82,19 +82,29 @@ keyPassword=<your-key-password>
 
 *(Alternatively set `CLOSETALKER_KEYSTORE_PATH`, `CLOSETALKER_KEYSTORE_PASSWORD`, `CLOSETALKER_KEY_ALIAS`, and `CLOSETALKER_KEY_PASSWORD`.)*
 
+Release packaging tasks (`:androidApp:assembleRelease`, `:androidApp:bundleRelease`) fail closed if any of the four signing properties are missing or if `storeFile` does not exist on disk. Debug builds (`:androidApp:assembleDebug`) and unit tests (`:shared:testDebugUnitTest`, `:androidApp:testDebugUnitTest`) do not require release signing credentials.
+
+For local unsigned release testing only, explicitly opt in with `-PallowUnsignedRelease=true` or `CLOSETALKER_ALLOW_UNSIGNED_RELEASE=true`:
+
+```bash
+./gradlew --offline -PallowUnsignedRelease=true :androidApp:assembleRelease
+```
+
 ### Deterministic Offline Build & Verification
 
-Run the offline verification script (builds universal APKs with `--offline`, runs `shared` and `androidApp` unit tests, verifies `android.permission.INTERNET` is absent via `aapt2`, and writes `dist/SHA256SUMS`):
+Run the offline verification script (builds universal APKs with `--offline`, runs `shared` and `androidApp` unit tests, cleans stale `dist/*.apk` and `dist/SHA256SUMS`, verifies `android.permission.INTERNET` is absent via `aapt2`, verifies APK signatures via `apksigner verify`, and writes `dist/SHA256SUMS` for the staged APKs):
 
 ```bash
 ./scripts/verify-offline-build.sh
 ```
 
+Both `aapt2` and `apksigner` are required (resolved from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `PATH`); the script exits non-zero if either tool is missing or if `androidApp-release-unsigned.apk` is produced without explicit opt-in (`-PallowUnsignedRelease=true` or `CLOSETALKER_ALLOW_UNSIGNED_RELEASE=true`).
+
 Or run the commands manually:
 
 ```bash
 ./gradlew --offline :shared:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:assembleRelease
-sha256sum androidApp/build/outputs/apk/release/androidApp-release*.apk > SHA256SUMS
+sha256sum androidApp/build/outputs/apk/release/androidApp-release.apk > SHA256SUMS
 ```
 
 ### Offline APK Sideloading (Disconnected Android Device)
