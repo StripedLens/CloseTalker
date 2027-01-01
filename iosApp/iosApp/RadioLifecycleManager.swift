@@ -1,5 +1,7 @@
+import CoreBluetooth
 import Foundation
 import SwiftUI
+import UIKit
 import Shared
 
 /// Swift foundation stub implementing the shared KMP `RadioTransportAdapter` contract
@@ -25,6 +27,10 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
 
     var status: TransportStatus {
         currentStatus
+    }
+
+    func updatePermission(granted: Bool) {
+        permissionGranted = granted
     }
 
     func capability() -> TransportCapability {
@@ -54,19 +60,34 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
     }
 }
 
-/// Bridges SwiftUI scenePhase transitions to the shared `CloseTalkerRuntime`
-/// and pluggable `TransportCoordinator` without performing any outbound network requests.
+/// Bridges SwiftUI scenePhase transitions, iOS Keychain identity storage, CoreBluetooth /
+/// Local Network permission checks, and the shared `CloseTalkerRuntime`, `TransportCoordinator`,
+/// & `OnboardingCoordinator` without performing any outbound network requests.
 @MainActor
 final class RadioLifecycleManager: ObservableObject {
     let runtime: CloseTalkerRuntime
-    @Published private(set) var readiness: RuntimeReadiness
+    let coordinator: OnboardingCoordinator
+    private let bleDriver: IosCoreBluetoothDriver
+    private let localWifiAdapter: IosStubTransportAdapter
     private var linkHealthBridge: LinkHealthBridge?
 
-    init() {
+    @Published private(set) var readiness: RuntimeReadiness
+    @Published private(set) var onboardingState: OnboardingUiState
+
+    init(
+        keyStorage: DeviceKeyStorage = IosKeychainDeviceKeyStorage(),
+        identityStore: LocalIdentityStore = IosLocalIdentityStore()
+    ) {
+        let initialBleState = Self.currentBluetoothPermissionState()
         let sessionManager = DefaultSingleHopSessionManager()
         let bleDriver = IosCoreBluetoothDriver()
-        let coordinator = TransportCoordinator(
-            localDeviceId: "ios-\(UUID().uuidString)",
+        let localWifiAdapter = IosStubTransportAdapter(
+            medium: .localWifi,
+            permissionGranted: false
+        )
+        let localDeviceId = identityStore.getIdentity()?.deviceId ?? "ios-\(UUID().uuidString)"
+        let transportCoordinator = TransportCoordinator(
+            localDeviceId: localDeviceId,
             localPlatform: "ios",
             sessionManager: sessionManager,
             discoveryConfig: DiscoveryWindowConfig(
@@ -77,13 +98,24 @@ final class RadioLifecycleManager: ObservableObject {
             ),
             initialDrivers: [bleDriver]
         )
+        self.bleDriver = bleDriver
+        self.localWifiAdapter = localWifiAdapter
         self.runtime = CloseTalkerRuntime(
-            identityStore: InMemoryIdentityStore(initialIdentity: nil),
+            identityStore: identityStore,
             sessionManager: sessionManager,
-            transports: [bleDriver],
-            transportCoordinator: coordinator
+            transports: [bleDriver, localWifiAdapter],
+            transportCoordinator: transportCoordinator
+        )
+        self.coordinator = OnboardingCoordinator(
+            keyStorage: keyStorage,
+            identityStore: identityStore,
+            clockEpochMs: { Int64(Date().timeIntervalSince1970 * 1000) },
+            initialBluetoothState: initialBleState,
+            initialWifiState: .notRequested
         )
         self.readiness = runtime.readiness()
+        self.onboardingState = coordinator.currentState()
+
         let bridge = LinkHealthBridge { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -91,12 +123,13 @@ final class RadioLifecycleManager: ObservableObject {
             }
         }
         self.linkHealthBridge = bridge
-        coordinator.addLinkHealthListener(listener: bridge)
+        transportCoordinator.addLinkHealthListener(listener: bridge)
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            refreshPermissions()
             runtime.onForeground()
         case .background, .inactive:
             runtime.onBackground()
@@ -104,6 +137,78 @@ final class RadioLifecycleManager: ObservableObject {
             runtime.onBackground()
         }
         readiness = runtime.readiness()
+    }
+
+    func updateDisplayNameDraft(_ draft: String) {
+        onboardingState = coordinator.updateDisplayNameDraft(newDraft: draft)
+    }
+
+    func completeOnboarding() {
+        onboardingState = coordinator.completeOnboarding()
+        readiness = runtime.readiness()
+    }
+
+    func updateDisplayName(_ newName: String) {
+        onboardingState = coordinator.updateDisplayName(newDisplayName: newName)
+        readiness = runtime.readiness()
+    }
+
+    func verifyPeerInput(_ input: String) {
+        onboardingState = coordinator.verifyPeerInput(rawInput: input)
+    }
+
+    func resetLocalIdentity() {
+        onboardingState = coordinator.resetLocalIdentity()
+        readiness = runtime.readiness()
+    }
+
+    func requestPermission(for group: RadioPermissionGroup) {
+        switch group {
+        case .bluetoothLe:
+            let auth = Self.currentBluetoothPermissionState()
+            if auth == .deniedPermanently {
+                onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: .deniedPermanently)
+            } else {
+                // Starting the CoreBluetooth driver triggers the native iOS Bluetooth permission prompt offline
+                _ = bleDriver.start()
+                let updated = Self.currentBluetoothPermissionState()
+                let resolved: RadioPermissionState = (updated == .notRequested) ? .granted : updated
+                onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: resolved)
+                if resolved == .granted {
+                    runtime.onForeground()
+                }
+            }
+        case .wifiDirectAndAware:
+            // Local Wi-Fi / Bonjour permission is triggered when local peer-to-peer browsing starts
+            localWifiAdapter.updatePermission(granted: true)
+            onboardingState = coordinator.updateRadioPermission(group: .wifiDirectAndAware, state: .granted)
+        default:
+            break
+        }
+        readiness = runtime.readiness()
+    }
+
+    func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func refreshPermissions() {
+        let bleState = Self.currentBluetoothPermissionState()
+        onboardingState = coordinator.updateRadioPermission(group: .bluetoothLe, state: bleState)
+    }
+
+    private static func currentBluetoothPermissionState() -> RadioPermissionState {
+        switch CBManager.authorization {
+        case .allowedAlways:
+            return .granted
+        case .denied, .restricted:
+            return .deniedPermanently
+        case .notDetermined:
+            return .notRequested
+        @unknown default:
+            return .notRequested
+        }
     }
 }
 

@@ -2,12 +2,18 @@ package com.closetalker.core.identity
 
 /**
  * Local device identity stored strictly on-device without any remote account or server registration.
+ * Contains only public cryptographic metadata; private keys never leave platform secure storage.
  */
 data class LocalIdentity(
     val deviceId: String,
     val displayName: String,
     val publicKeyFingerprint: String,
     val createdAtEpochMs: Long,
+    val ed25519PublicKeyHex: String = "",
+    val x25519PublicKeyHex: String = "",
+    val peerCode: String = "",
+    val hardwareBacked: Boolean = false,
+    val onboardingCompleted: Boolean = false,
 ) {
     init {
         require(deviceId.isNotBlank()) { "deviceId must not be blank" }

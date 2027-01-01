@@ -2,6 +2,7 @@ package com.closetalker.android
 
 import com.closetalker.android.transport.AndroidBlePhyPolicy
 import com.closetalker.core.discovery.RadioMedium
+import com.closetalker.core.onboarding.RadioPermissionGroup
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.runtime.CoreContractVerifier
 import com.closetalker.core.transport.BlePhyMode
@@ -124,5 +125,24 @@ class AndroidShellContractTest {
         assertTrue(plistXml.contains("NSLocalNetworkUsageDescription"))
         assertTrue(plistXml.contains("NSBonjourServices"))
         assertTrue(plistXml.contains("_closetalker._tcp"))
+    }
+
+    @Test
+    fun radioPermissionGroupMapsCorrectRuntimePermissionsAcrossApiLevels() {
+        val ble35 = RadioLifecycleObserver.runtimePermissionsFor(RadioPermissionGroup.BLUETOOTH_LE, sdkInt = 35)
+        assertTrue(ble35.contains("android.permission.BLUETOOTH_SCAN"))
+        assertTrue(ble35.contains("android.permission.BLUETOOTH_ADVERTISE"))
+        assertTrue(ble35.contains("android.permission.BLUETOOTH_CONNECT"))
+
+        val wifi35 = RadioLifecycleObserver.runtimePermissionsFor(RadioPermissionGroup.WIFI_DIRECT_AND_AWARE, sdkInt = 35)
+        assertEquals(listOf("android.permission.NEARBY_WIFI_DEVICES"), wifi35)
+
+        val ble30 = RadioLifecycleObserver.runtimePermissionsFor(RadioPermissionGroup.BLUETOOTH_LE, sdkInt = 30)
+        assertEquals(listOf("android.permission.ACCESS_FINE_LOCATION"), ble30)
+
+        val wifi32 = RadioLifecycleObserver.runtimePermissionsFor(RadioPermissionGroup.WIFI_DIRECT_AND_AWARE, sdkInt = 32)
+        assertEquals(listOf("android.permission.ACCESS_FINE_LOCATION"), wifi32)
+
+        assertFalse((ble35 + wifi35 + ble30 + wifi32).contains("android.permission.INTERNET"))
     }
 }
