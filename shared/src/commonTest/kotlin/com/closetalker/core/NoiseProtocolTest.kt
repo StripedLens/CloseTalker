@@ -11,6 +11,7 @@ import com.closetalker.core.crypto.NoiseProtocolException
 import com.closetalker.core.crypto.NoiseReplayException
 import com.closetalker.core.crypto.NoiseSymmetricState
 import com.closetalker.core.crypto.NoiseTransportSession
+import com.closetalker.core.crypto.NoiseWireCodec
 import com.closetalker.core.crypto.P256KeyPair
 import com.closetalker.core.crypto.PlatformCrypto
 import com.closetalker.core.discovery.DiscoveredPeer
@@ -478,5 +479,107 @@ class NoiseProtocolTest {
         val sent2 = alice.sendMessage("Reconnected via Noise_IK!", 11_000L)
         assertEquals(DeliveryState.DELIVERED, sent2.deliveryState)
         assertEquals(2, bob.storage.listMessages(DirectChatEngine.threadIdFor("alice")).size)
+    }
+
+    @Test
+    fun transportSessionRejectsHugeCounterJumpWithoutRekeyLoopOrEpochAdvance() {
+        val aliceKeys = InMemoryNoiseKeyStorage()
+        val bobKeys = InMemoryNoiseKeyStorage()
+
+        val init = NoiseHandshakeState(NoisePattern.XX, true, aliceKeys, rekeyInterval = 3L)
+        val resp = NoiseHandshakeState(NoisePattern.XX, false, bobKeys, rekeyInterval = 3L)
+        resp.readMessage(init.writeMessage().bytes)
+        init.readMessage(resp.writeMessage().bytes)
+        val m3 = init.writeMessage()
+        val aliceSession = m3.transportSession!!
+        val bobSession = resp.readMessage(m3.bytes).transportSession!!
+
+        // Spoofed frame with ULong.MAX_VALUE - 1uL must be rejected immediately (no CPU DoS / hang)
+        val hugeCounterFrame = TransportFrame(
+            sessionId = bobSession.sessionId,
+            senderId = "alice",
+            recipientId = "bob",
+            payload = NoiseWireCodec.encodeTransportPayload(
+                counter = ULong.MAX_VALUE - 1uL,
+                ciphertextAndTag = ByteArray(32),
+            ),
+            maxHops = 1,
+        )
+        assertFailsWith<NoiseAuthenticationException> {
+            bobSession.decryptFrame(hugeCounterFrame)
+        }
+        assertEquals(0L, bobSession.currentRecvEpoch())
+        assertEquals(0L, bobSession.currentRecvNextExpectedCounter())
+
+        // Spoofed frame exceeding MAX_EPOCH_SKIP (even within MAX_COUNTER_SKIP) must also be rejected immediately
+        val excessiveEpochCounter = (NoiseTransportSession.MAX_EPOCH_SKIP.toULong() + 2uL) * 3uL
+        val excessiveEpochFrame = TransportFrame(
+            sessionId = bobSession.sessionId,
+            senderId = "alice",
+            recipientId = "bob",
+            payload = NoiseWireCodec.encodeTransportPayload(
+                counter = excessiveEpochCounter,
+                ciphertextAndTag = ByteArray(32),
+            ),
+            maxHops = 1,
+        )
+        assertFailsWith<NoiseAuthenticationException> {
+            bobSession.decryptFrame(excessiveEpochFrame)
+        }
+        assertEquals(0L, bobSession.currentRecvEpoch())
+        assertEquals(0L, bobSession.currentRecvNextExpectedCounter())
+
+        // Legitimate frame still decrypts cleanly after rejected spoofed counter jumps
+        val validFrame = aliceSession.encryptFrame("alice", "bob", "still-healthy".encodeToByteArray())
+        assertEquals("still-healthy", bobSession.decryptFrame(validFrame).decodeToString())
+        assertEquals(0L, bobSession.currentRecvEpoch())
+        assertEquals(1L, bobSession.currentRecvNextExpectedCounter())
+
+        aliceSession.close()
+        bobSession.close()
+    }
+
+    @Test
+    fun responderRecoversWhenInterruptedHandshakeIsRestartedWithFreshMessageZero() {
+        val bus = InMemoryDirectLinkBus()
+        val alice = DirectChatEngine(
+            localDeviceId = "alice",
+            localDisplayName = "Alice",
+            transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
+        )
+        val bob = DirectChatEngine(
+            localDeviceId = "bob",
+            localDisplayName = "Bob",
+            transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
+        )
+        bus.registerEndpoint("alice") { frame -> alice.onIncomingFrame(frame, 10_000L, RadioMedium.WIFI_DIRECT) }
+        bus.registerEndpoint("bob") { frame -> bob.onIncomingFrame(frame, 10_000L, RadioMedium.WIFI_DIRECT) }
+
+        alice.onPeerDiscovered(DiscoveredPeer("bob", "Bob", RadioMedium.WIFI_DIRECT, -50, 9_500L))
+        bob.onPeerDiscovered(DiscoveredPeer("alice", "Alice", RadioMedium.WIFI_DIRECT, -50, 9_500L))
+
+        // Drop Bob -> Alice so Bob processes message 0 and stalls as responder at messageIndex == 2
+        bus.setLinkBlocked("bob", "alice", blocked = true)
+        assertTrue(alice.selectPeer("bob"))
+        assertEquals(null, alice.activeNoiseSessionFor("bob"))
+        assertEquals(null, bob.activeNoiseSessionFor("alice"))
+
+        // Alice resets her side and initiates a fresh handshake once the link recovers
+        alice.closePeerSession("bob")
+        bus.setLinkBlocked("bob", "alice", blocked = false)
+        assertTrue(alice.initiateNoiseHandshake("bob", RadioMedium.WIFI_DIRECT))
+
+        val aliceSession = alice.activeNoiseSessionFor("bob")
+        val bobSession = bob.activeNoiseSessionFor("alice")
+        assertNotNull(aliceSession)
+        assertNotNull(bobSession)
+        assertEquals(aliceSession.sessionId, bobSession.sessionId)
+
+        val sent = alice.sendMessage("Recovered after stalled handshake", 11_000L)
+        assertEquals(DeliveryState.DELIVERED, sent.deliveryState)
+        assertEquals(
+            "Recovered after stalled handshake",
+            bob.storage.listMessages(DirectChatEngine.threadIdFor("alice")).single().body,
+        )
     }
 }

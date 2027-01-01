@@ -586,7 +586,16 @@ class NoiseTransportSession internal constructor(
             throw NoiseReplayException("Rejected replayed or out-of-order frame counter")
         }
 
+        val counterSkip = counter - nextExpectedRecvCounter
+        if (counterSkip > MAX_COUNTER_SKIP.toULong()) {
+            throw NoiseAuthenticationException("Rejected transport frame with excessive counter skip")
+        }
+
         val targetEpoch = counter / rekeyInterval
+        if (targetEpoch > recvEpoch && (targetEpoch - recvEpoch) > MAX_EPOCH_SKIP.toULong()) {
+            throw NoiseAuthenticationException("Rejected transport frame with excessive rekey epoch skip")
+        }
+
         // Validate on a working copy before mutating epoch/key state so tampered packets at a
         // rekey boundary cannot desynchronize or corrupt the active cipher state.
         val candidateCipher = if (targetEpoch > recvEpoch) {
@@ -654,6 +663,8 @@ class NoiseTransportSession internal constructor(
 
     companion object {
         const val DEFAULT_REKEY_INTERVAL: Long = 1_000L
+        const val MAX_COUNTER_SKIP: Long = 10_000L
+        const val MAX_EPOCH_SKIP: Long = 8L
 
         fun deriveSessionId(handshakeHash: ByteArray): String {
             require(handshakeHash.size >= 16) { "Handshake hash must be at least 16 bytes" }

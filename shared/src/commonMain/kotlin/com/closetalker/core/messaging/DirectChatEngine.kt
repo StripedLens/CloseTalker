@@ -562,43 +562,41 @@ class DirectChatEngine(
 
         // New responder handshake upon receiving message 0
         if (wireMsg.messageIndex == 0) {
-            if (pending != null && pending.state.isInitiator) {
-                // Deterministic glare tie-breaker: lexicographically smaller deviceId stays initiator.
-                if (localDeviceId < peerId) {
+            if (pending != null) {
+                if (pending.state.isInitiator && localDeviceId < peerId) {
+                    // Deterministic glare tie-breaker: lexicographically smaller deviceId stays initiator.
                     return IncomingFrameOutcome.HANDSHAKE_IN_PROGRESS
                 }
+                // Replace either a glare-losing initiator handshake or a stalled responder handshake.
                 pending.state.zeroize()
                 runCatching { sessionManager.closeSession(pending.pendingSessionId) }
                 pendingHandshakes.remove(peerId)
-                pending = null
             }
 
-            if (pending == null) {
-                val tracked = peerTracker.getPeer(peerId)
-                val peerDescriptor = DiscoveredPeer(
-                    peerId = peerId,
-                    displayName = senderDisplayName ?: tracked?.displayName ?: storage.getPeer(peerId)?.displayName ?: peerId,
-                    medium = tracked?.medium ?: sourceMedium,
-                    signalStrengthDbm = tracked?.rawSignalDbm,
-                    lastSeenEpochMs = nowEpochMs,
-                    isDirectNeighbor = true,
-                )
-                val opened = sessionManager.openSession(localDeviceId, peerDescriptor)
-                val responderState = NoiseHandshakeState(
-                    pattern = wireMsg.pattern,
-                    isInitiator = false,
-                    localStaticKeys = noiseKeyStorage,
-                    prologue = NoiseHandshakeState.DEFAULT_SINGLE_HOP_PROLOGUE,
-                    remoteStaticPublicKey = null,
-                    rekeyInterval = rekeyInterval,
-                )
-                pending = PendingHandshake(
-                    pendingSessionId = opened.sessionId,
-                    state = responderState,
-                    medium = tracked?.medium ?: sourceMedium,
-                )
-                pendingHandshakes[peerId] = pending
-            }
+            val tracked = peerTracker.getPeer(peerId)
+            val peerDescriptor = DiscoveredPeer(
+                peerId = peerId,
+                displayName = senderDisplayName ?: tracked?.displayName ?: storage.getPeer(peerId)?.displayName ?: peerId,
+                medium = tracked?.medium ?: sourceMedium,
+                signalStrengthDbm = tracked?.rawSignalDbm,
+                lastSeenEpochMs = nowEpochMs,
+                isDirectNeighbor = true,
+            )
+            val opened = sessionManager.openSession(localDeviceId, peerDescriptor)
+            val responderState = NoiseHandshakeState(
+                pattern = wireMsg.pattern,
+                isInitiator = false,
+                localStaticKeys = noiseKeyStorage,
+                prologue = NoiseHandshakeState.DEFAULT_SINGLE_HOP_PROLOGUE,
+                remoteStaticPublicKey = null,
+                rekeyInterval = rekeyInterval,
+            )
+            pending = PendingHandshake(
+                pendingSessionId = opened.sessionId,
+                state = responderState,
+                medium = tracked?.medium ?: sourceMedium,
+            )
+            pendingHandshakes[peerId] = pending
         }
 
         val currentPending = pending ?: return IncomingFrameOutcome.DROPPED_INVALID_FRAME
