@@ -1,5 +1,6 @@
 package com.closetalker.core.transport
 
+import com.closetalker.core.CoreLimits
 import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.session.DefaultSingleHopSessionManager
@@ -55,7 +56,7 @@ class TransportCoordinator(
         var upgradeAttempted: Boolean = false,
         var fallbackCount: Int = 0,
         var lastReason: String? = null,
-        val frameTracker: OrderedFrameTracker = OrderedFrameTracker(),
+        var frameTracker: OrderedFrameTracker = OrderedFrameTracker(),
     )
 
     private val drivers = linkedMapOf<RadioMedium, RadioDriver>()
@@ -63,7 +64,15 @@ class TransportCoordinator(
     private val peerContexts = linkedMapOf<String, PeerLinkContext>()
     private val linkHealthListeners = mutableListOf<LinkHealthListener>()
     private val applicationListeners = mutableListOf<ApplicationFrameListener>()
+    private val peerEventListeners = mutableListOf<PeerEventListener>()
     private var discoveryRunning: Boolean = false
+
+    /**
+     * When false, links stay on Bluetooth LE: this device neither advertises Wi-Fi capabilities
+     * nor accepts upgrade requests. Platforms turn this off until their Wi-Fi path has an
+     * upgrade timeout wired to [onUpgradeTimeout].
+     */
+    var wifiUpgradesEnabled: Boolean = true
 
     var rejectedFrameCount: Int = 0
         private set
@@ -104,6 +113,22 @@ class TransportCoordinator(
     fun removeApplicationFrameListener(listener: ApplicationFrameListener) {
         applicationListeners.remove(listener)
     }
+
+    fun addPeerEventListener(listener: PeerEventListener) {
+        if (!peerEventListeners.contains(listener)) {
+            peerEventListeners.add(listener)
+        }
+    }
+
+    fun removePeerEventListener(listener: PeerEventListener) {
+        peerEventListeners.remove(listener)
+    }
+
+    fun isPeerConnected(peerId: String): Boolean =
+        peerContexts[peerId]?.connectionState?.isConnected == true
+
+    fun isPeerConnecting(peerId: String): Boolean =
+        peerContexts[peerId]?.connectionState == DirectConnectionState.CONNECTING_BLE
 
     fun discoveredPeers(): List<DiscoveredPeer> = discoveredPeers.values.toList()
 
@@ -152,6 +177,18 @@ class TransportCoordinator(
                 driver.stop()
             }
         }
+        // Stopped drivers cannot report their own disconnects, so clear link state here. Otherwise
+        // peers would still look connected when the app returns to the foreground.
+        peerContexts.values.toList().forEach { ctx ->
+            if (ctx.connectionState != DirectConnectionState.DISCONNECTED) {
+                ctx.bleConnected = false
+                ctx.pendingUpgradeMedium = null
+                ctx.activeMedium = RadioMedium.BLUETOOTH_LE
+                ctx.connectionState = DirectConnectionState.DISCONNECTED
+                ctx.lastReason = "Radios paused"
+                emitHealth(ctx)
+            }
+        }
     }
 
     /**
@@ -164,6 +201,8 @@ class TransportCoordinator(
         val bleDriver = requireNotNull(drivers[RadioMedium.BLUETOOTH_LE]) {
             "BLUETOOTH_LE driver must be registered before connecting to peers."
         }
+        peerContexts.remove(peer.peerId)?.let { previous -> releaseSession(previous) }
+        evictDisconnectedContexts()
         val session = sessionManager.openSession(localDeviceId, peer)
         val context = PeerLinkContext(
             peerId = peer.peerId,
@@ -224,6 +263,31 @@ class TransportCoordinator(
     }
 
     /**
+     * Sends a [frame] produced by the messaging layer without rewriting its session ID.
+     *
+     * Noise-encrypted frames authenticate the session ID as associated data, so it must reach the
+     * peer unchanged; [sendApplicationPayload] would replace it with the link's own session ID and
+     * make every message fail decryption.
+     */
+    fun sendApplicationFrame(frame: TransportFrame): Boolean {
+        val context = peerContexts[frame.recipientId] ?: return false
+        if (!context.connectionState.isConnected || frame.senderId != localDeviceId) return false
+        val driver = drivers[context.activeMedium] ?: return false
+        return driver.sendOrderedFrame(
+            OrderedTransportFrame(
+                frameType = FrameType.DATA,
+                sessionId = frame.sessionId,
+                senderId = frame.senderId,
+                recipientId = frame.recipientId,
+                sequenceNumber = context.frameTracker.nextSequenceNumber(),
+                payload = frame.payload,
+                hopCount = 1,
+                maxHops = 1,
+            ),
+        )
+    }
+
+    /**
      * Called by a timer/scheduler when a pending Wi-Fi upgrade negotiation times out.
      * Transparently restores BLE as the active transport and pauses unused Wi-Fi drivers.
      */
@@ -247,10 +311,12 @@ class TransportCoordinator(
     }
 
     fun localCapabilityDescriptor(): CapabilityDescriptor {
-        val readyDrivers = drivers.values.filter { it.driverCapability().isReady }
+        val readyDrivers = drivers.values.filter {
+            (wifiUpgradesEnabled || !it.isHighPower) && it.driverCapability().isReady
+        }
         val bleCap = drivers[RadioMedium.BLUETOOTH_LE]?.driverCapability()
-        val awareDriver = drivers[RadioMedium.WIFI_AWARE]?.takeIf { it.driverCapability().isReady }
-        val directDriver = drivers[RadioMedium.WIFI_DIRECT]?.takeIf { it.driverCapability().isReady }
+        val awareDriver = drivers[RadioMedium.WIFI_AWARE]?.takeIf { it in readyDrivers }
+        val directDriver = drivers[RadioMedium.WIFI_DIRECT]?.takeIf { it in readyDrivers }
         val hint = awareDriver?.localEndpointHint()?.takeIf { it.isNotBlank() }
             ?: directDriver?.localEndpointHint().orEmpty()
 
@@ -307,11 +373,17 @@ class TransportCoordinator(
             rejectedFrameCount += 1
             return
         }
+        discoveredPeers.remove(peer.peerId)
+        while (discoveredPeers.size >= CoreLimits.MAX_DISCOVERED_PEERS) {
+            discoveredPeers.remove(discoveredPeers.keys.first())
+        }
         discoveredPeers[peer.peerId] = peer
+        peerEventListeners.toList().forEach { it.onPeerDiscovered(peer) }
     }
 
     override fun onPeerLost(peerId: String) {
         discoveredPeers.remove(peerId)
+        peerEventListeners.toList().forEach { it.onPeerLost(peerId) }
     }
 
     override fun onLinkConnected(
@@ -329,6 +401,7 @@ class TransportCoordinator(
                 lastSeenEpochMs = 0L,
                 isDirectNeighbor = true,
             )
+            evictDisconnectedContexts()
             val session = sessionManager.openSession(localDeviceId, peer)
             PeerLinkContext(
                 peerId = peerId,
@@ -343,6 +416,16 @@ class TransportCoordinator(
         }
 
         if (medium == RadioMedium.BLUETOOTH_LE) {
+            if (!context.bleConnected) {
+                // Both ends restart numbering on a new link; old counters would drop every frame.
+                context.frameTracker = OrderedFrameTracker()
+            }
+            if (sessionManager.getSession(context.session.sessionId) == null) {
+                context.session = sessionManager.openSession(
+                    localDeviceId,
+                    discoveredPeers[peerId] ?: DiscoveredPeer(peerId, peerId, medium, rssiDbm, 0L),
+                )
+            }
             context.bleConnected = true
             if (blePhyMode != null && blePhyMode != BlePhyMode.UNKNOWN) {
                 context.blePhyMode = blePhyMode
@@ -478,7 +561,7 @@ class TransportCoordinator(
         val negotiation = negotiateBestTransport(local, remote)
         context.blePhyMode = negotiation.selectedBlePhy
 
-        if (!negotiation.shouldUpgradeFromBle) {
+        if (!wifiUpgradesEnabled || !negotiation.shouldUpgradeFromBle) {
             context.lastReason = "Staying on BLE (${negotiation.selectedBlePhy.name}); no common Wi-Fi upgrade"
             emitHealth(context)
             return
@@ -528,7 +611,11 @@ class TransportCoordinator(
         val parts = frame.payloadAsUtf8().split("|")
         val targetMedium = RadioMedium.entries.firstOrNull { it.name == parts.firstOrNull() }
         val targetDriver = targetMedium?.let { drivers[it] }
-        if (targetMedium == null || targetDriver == null || !targetDriver.driverCapability().isReady) {
+        if (!wifiUpgradesEnabled ||
+            targetMedium == null ||
+            targetDriver == null ||
+            !targetDriver.driverCapability().isReady
+        ) {
             sendControlFrame(context, RadioMedium.BLUETOOTH_LE, FrameType.UPGRADE_FALLBACK, "unavailable".encodeToByteArray())
             return
         }
@@ -625,6 +712,24 @@ class TransportCoordinator(
         pauseIdleHighPowerDrivers()
     }
 
+    private fun releaseSession(context: PeerLinkContext) {
+        if (sessionManager.getSession(context.session.sessionId) != null) {
+            sessionManager.closeSession(context.session.sessionId)
+        }
+    }
+
+    /** Keeps remembered links bounded so a crowd of passers-by cannot exhaust the session table. */
+    private fun evictDisconnectedContexts() {
+        if (peerContexts.size < MAX_PEER_CONTEXTS) return
+        peerContexts.values
+            .filter { it.connectionState == DirectConnectionState.DISCONNECTED }
+            .take(peerContexts.size - MAX_PEER_CONTEXTS + 1)
+            .forEach { stale ->
+                peerContexts.remove(stale.peerId)
+                releaseSession(stale)
+            }
+    }
+
     private fun pauseIdleHighPowerDrivers() {
         drivers.values.filter { it.isHighPower }.forEach { driver ->
             val inUse = peerContexts.values.any {
@@ -671,6 +776,10 @@ class TransportCoordinator(
 
     private fun emitHealth(context: PeerLinkContext) {
         val snapshot = context.toSnapshot()
-        linkHealthListeners.forEach { it.onLinkHealthChanged(snapshot) }
+        linkHealthListeners.toList().forEach { it.onLinkHealthChanged(snapshot) }
+    }
+
+    private companion object {
+        const val MAX_PEER_CONTEXTS: Int = CoreLimits.MAX_ACTIVE_SESSIONS / 2
     }
 }

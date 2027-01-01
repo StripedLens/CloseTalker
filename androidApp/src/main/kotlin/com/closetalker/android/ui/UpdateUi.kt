@@ -1,9 +1,7 @@
 package com.closetalker.android.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -28,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,10 +34,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.closetalker.android.ui.theme.CloseTalkerColors
+import com.closetalker.android.ui.theme.CloseTalkerShapes
+import com.closetalker.android.ui.theme.CloseTalkerSizes
+import com.closetalker.android.ui.theme.CloseTalkerSpacing
 import com.closetalker.android.update.GitHubReleaseInfo
 import com.closetalker.android.update.UpdateStatus
 import com.closetalker.android.update.UpdateUiState
@@ -71,21 +69,19 @@ fun UpdatePromptDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        containerColor = CloseTalkerColors.SurfaceContainerLowest,
+        containerColor = CloseTalkerColors.Surface,
         titleContentColor = CloseTalkerColors.OnSurface,
-        textContentColor = CloseTalkerColors.OnSurfaceVariant,
+        textContentColor = CloseTalkerColors.OnSurfaceMuted,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.xxs)) {
                 Text(
-                    text = "Update Available",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "Update available",
+                    style = MaterialTheme.typography.titleLarge,
                     color = CloseTalkerColors.OnSurface,
                 )
                 Text(
                     text = "${release.tagName}  (installed: v${state.currentVersionName})",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = CloseTalkerColors.Primary,
                 )
             }
@@ -93,32 +89,31 @@ fun UpdatePromptDialog(
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.md),
             ) {
                 if (release.body.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = CloseTalkerColors.SurfaceContainerLow,
-                        border = BorderStroke(1.dp, CloseTalkerColors.OutlineVariant),
+                        shape = CloseTalkerShapes.button,
+                        color = CloseTalkerColors.SurfaceMuted,
+                        border = BorderStroke(CloseTalkerSizes.hairline, CloseTalkerColors.Divider),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp),
+                            .heightIn(max = CloseTalkerSizes.releaseNotesMaxHeight),
                     ) {
                         Text(
                             text = release.body,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = CloseTalkerColors.OnSurface,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
-                                .padding(10.dp),
+                                .padding(CloseTalkerSpacing.md),
                         )
                     }
                 } else {
                     Text(
-                        text = "A newer signed release of CloseTalker is available on GitHub Releases.",
-                        fontSize = 13.sp,
-                        color = CloseTalkerColors.OnSurfaceVariant,
+                        text = "A newer version of CloseTalker is ready to download.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CloseTalkerColors.OnSurfaceMuted,
                     )
                 }
 
@@ -129,16 +124,16 @@ fun UpdatePromptDialog(
                     is UpdateStatus.VerifyingChecksum -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                         ) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(CloseTalkerSizes.spinner),
+                                strokeWidth = CloseTalkerSizes.spinnerStroke,
                                 color = CloseTalkerColors.Primary,
                             )
                             Text(
-                                text = "Verifying SHA-256 checksum…",
-                                fontSize = 12.sp,
+                                text = "Checking the download…",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = CloseTalkerColors.OnSurface,
                             )
                         }
@@ -146,34 +141,33 @@ fun UpdatePromptDialog(
                     is UpdateStatus.ReadyToInstall -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = "Verified",
-                                tint = CloseTalkerColors.Secondary,
-                                modifier = Modifier.size(16.dp),
+                                tint = CloseTalkerColors.Positive,
+                                modifier = Modifier.size(CloseTalkerSizes.spinner),
                             )
                             Text(
                                 text = "Verified and ready to install.",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = CloseTalkerColors.Secondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CloseTalkerColors.Positive,
                             )
                         }
                     }
                     is UpdateStatus.NeedsInstallPermission -> {
                         Text(
                             text = "Allow CloseTalker to install app updates in Android settings, then tap Install.",
-                            fontSize = 12.sp,
-                            color = CloseTalkerColors.Tertiary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CloseTalkerColors.Caution,
                         )
                     }
                     is UpdateStatus.Error -> {
                         Text(
                             text = status.message,
-                            fontSize = 12.sp,
-                            color = if (status.isOffline) CloseTalkerColors.Tertiary else CloseTalkerColors.Error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (status.isOffline) CloseTalkerColors.Caution else CloseTalkerColors.Error,
                         )
                     }
                     else -> Unit
@@ -185,19 +179,19 @@ fun UpdatePromptDialog(
                 is UpdateStatus.UpdateAvailable, is UpdateStatus.Error -> {
                     Button(
                         onClick = { onDownloadUpdate(release) },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CloseTalkerShapes.button,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CloseTalkerColors.Primary,
                             contentColor = CloseTalkerColors.OnPrimary,
                         ),
                     ) {
-                        Text(if (status is UpdateStatus.Error) "Retry Update" else "Update")
+                        Text(if (status is UpdateStatus.Error) "Try again" else "Update")
                     }
                 }
                 is UpdateStatus.ReadyToInstall -> {
                     Button(
                         onClick = onInstallUpdate,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CloseTalkerShapes.button,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CloseTalkerColors.Primary,
                             contentColor = CloseTalkerColors.OnPrimary,
@@ -209,13 +203,13 @@ fun UpdatePromptDialog(
                 is UpdateStatus.NeedsInstallPermission -> {
                     Button(
                         onClick = onInstallUpdate,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CloseTalkerShapes.button,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CloseTalkerColors.Primary,
                             contentColor = CloseTalkerColors.OnPrimary,
                         ),
                     ) {
-                        Text("Allow Installs")
+                        Text("Allow installs")
                     }
                 }
                 else -> Unit
@@ -224,7 +218,7 @@ fun UpdatePromptDialog(
         dismissButton = {
             if (!isBusy) {
                 TextButton(onClick = onDismiss) {
-                    Text("Later", color = CloseTalkerColors.OnSurfaceVariant)
+                    Text("Later", color = CloseTalkerColors.OnSurfaceMuted)
                 }
             }
         },
@@ -233,7 +227,7 @@ fun UpdatePromptDialog(
 
 /**
  * Settings / About card displaying the installed CloseTalker version and providing
- * manual "Check for Updates", download progress, SHA-256 verification, and install actions.
+ * manual "Check for updates", download progress, SHA-256 verification, and install actions.
  */
 @Composable
 fun AppUpdatesCard(
@@ -248,14 +242,14 @@ fun AppUpdatesCard(
         status is UpdateStatus.VerifyingChecksum
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = CloseTalkerColors.SurfaceContainerLowest,
-        border = BorderStroke(1.dp, CloseTalkerColors.OutlineVariant),
+        shape = CloseTalkerShapes.card,
+        color = CloseTalkerColors.Surface,
+        border = BorderStroke(CloseTalkerSizes.hairline, CloseTalkerColors.Divider),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(CloseTalkerSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.md),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -263,24 +257,10 @@ fun AppUpdatesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "App Updates",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "App updates",
+                    style = MaterialTheme.typography.titleMedium,
                     color = CloseTalkerColors.OnSurface,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CloseTalkerColors.SurfaceContainerLow)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = "GitHub Releases",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = CloseTalkerColors.OnSurfaceVariant,
-                    )
-                }
             }
 
             Row(
@@ -289,15 +269,13 @@ fun AppUpdatesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Installed Version",
-                    fontSize = 13.sp,
-                    color = CloseTalkerColors.OnSurfaceVariant,
+                    text = "Installed version",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CloseTalkerColors.OnSurfaceMuted,
                 )
                 Text(
                     text = "v${state.currentVersionName}",
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = CloseTalkerColors.OnSurface,
                 )
             }
@@ -305,25 +283,25 @@ fun AppUpdatesCard(
             when (status) {
                 UpdateStatus.Idle -> {
                     Text(
-                        text = "Core messaging works 100% offline. Check GitHub Releases when online to download verified APK updates.",
-                        fontSize = 12.sp,
-                        color = CloseTalkerColors.OnSurfaceVariant,
+                        text = "Chatting never needs the internet. Checking for updates does.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CloseTalkerColors.OnSurfaceMuted,
                     )
                 }
 
                 UpdateStatus.Checking -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(CloseTalkerSizes.spinner),
+                            strokeWidth = CloseTalkerSizes.spinnerStroke,
                             color = CloseTalkerColors.Primary,
                         )
                         Text(
-                            text = "Checking GitHub Releases…",
-                            fontSize = 12.sp,
+                            text = "Checking for updates…",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = CloseTalkerColors.OnSurface,
                         )
                     }
@@ -332,19 +310,18 @@ fun AppUpdatesCard(
                 is UpdateStatus.UpToDate -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                     ) {
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Up to date",
-                            tint = CloseTalkerColors.Secondary,
-                            modifier = Modifier.size(16.dp),
+                            tint = CloseTalkerColors.Positive,
+                            modifier = Modifier.size(CloseTalkerSizes.spinner),
                         )
                         Text(
                             text = "You're up to date (v${status.currentVersion}).",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = CloseTalkerColors.Secondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CloseTalkerColors.Positive,
                         )
                     }
                 }
@@ -363,50 +340,49 @@ fun AppUpdatesCard(
                 is UpdateStatus.VerifyingChecksum -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(CloseTalkerSizes.spinner),
+                            strokeWidth = CloseTalkerSizes.spinnerStroke,
                             color = CloseTalkerColors.Primary,
                         )
                         Text(
-                            text = "Verifying SHA-256 checksum for ${status.release.tagName}…",
-                            fontSize = 12.sp,
+                            text = "Checking the download…",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = CloseTalkerColors.OnSurface,
                         )
                     }
                 }
 
                 is UpdateStatus.ReadyToInstall -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = "Ready to install",
-                                tint = CloseTalkerColors.Secondary,
-                                modifier = Modifier.size(16.dp),
+                                tint = CloseTalkerColors.Positive,
+                                modifier = Modifier.size(CloseTalkerSizes.spinner),
                             )
                             Text(
                                 text = "${status.release.tagName} verified and ready to install.",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = CloseTalkerColors.Secondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CloseTalkerColors.Positive,
                             )
                         }
                         Button(
                             onClick = onInstallUpdate,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = CloseTalkerShapes.button,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CloseTalkerColors.Primary,
                                 contentColor = CloseTalkerColors.OnPrimary,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 44.dp),
+                                .defaultMinSize(minHeight = CloseTalkerSizes.touchTarget),
                         ) {
                             Text("Install ${status.release.tagName}")
                         }
@@ -415,30 +391,30 @@ fun AppUpdatesCard(
 
                 is UpdateStatus.NeedsInstallPermission -> {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = CloseTalkerColors.TertiaryFixed,
-                        border = BorderStroke(1.dp, CloseTalkerColors.TertiaryFixedDim),
+                        shape = CloseTalkerShapes.button,
+                        color = CloseTalkerColors.CautionContainer,
+                        border = BorderStroke(CloseTalkerSizes.hairline, CloseTalkerColors.Caution),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(CloseTalkerSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                         ) {
                             Text(
                                 text = "Permission needed: allow CloseTalker to install app updates in Android settings, then return here to finish installing ${status.release.tagName}.",
-                                fontSize = 12.sp,
-                                color = CloseTalkerColors.OnTertiaryFixed,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CloseTalkerColors.OnCautionContainer,
                             )
                             Button(
                                 onClick = onInstallUpdate,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = CloseTalkerShapes.button,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = CloseTalkerColors.Primary,
                                     contentColor = CloseTalkerColors.OnPrimary,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Open Install Settings")
+                                Text("Open settings")
                             }
                         }
                     }
@@ -446,46 +422,46 @@ fun AppUpdatesCard(
 
                 is UpdateStatus.Error -> {
                     val containerColor = if (status.isOffline) {
-                        CloseTalkerColors.TertiaryFixed
+                        CloseTalkerColors.CautionContainer
                     } else {
                         CloseTalkerColors.ErrorContainer
                     }
                     val borderColor = if (status.isOffline) {
-                        CloseTalkerColors.TertiaryFixedDim
+                        CloseTalkerColors.Caution
                     } else {
                         CloseTalkerColors.Error
                     }
                     val textColor = if (status.isOffline) {
-                        CloseTalkerColors.OnTertiaryFixed
+                        CloseTalkerColors.OnCautionContainer
                     } else {
                         CloseTalkerColors.OnErrorContainer
                     }
                     val iconTint = if (status.isOffline) {
-                        CloseTalkerColors.Tertiary
+                        CloseTalkerColors.Caution
                     } else {
                         CloseTalkerColors.Error
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CloseTalkerShapes.button,
                         color = containerColor,
-                        border = BorderStroke(1.dp, borderColor),
+                        border = BorderStroke(CloseTalkerSizes.hairline, borderColor),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(CloseTalkerSpacing.md),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Warning,
                                 contentDescription = "Update status notice",
                                 tint = iconTint,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(CloseTalkerSizes.spinner),
                             )
                             Text(
                                 text = status.message,
-                                fontSize = 12.sp,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = textColor,
                             )
                         }
@@ -493,31 +469,30 @@ fun AppUpdatesCard(
                 }
             }
 
-            HorizontalDivider(color = CloseTalkerColors.OutlineVariant)
+            HorizontalDivider(color = CloseTalkerColors.Divider)
 
             OutlinedButton(
                 onClick = onCheckForUpdates,
                 enabled = !isBusy,
-                shape = RoundedCornerShape(8.dp),
+                shape = CloseTalkerShapes.button,
                 border = BorderStroke(
-                    1.dp,
-                    if (isBusy) CloseTalkerColors.OutlineVariant else CloseTalkerColors.Primary,
+                    CloseTalkerSizes.hairline,
+                    if (isBusy) CloseTalkerColors.Divider else CloseTalkerColors.Primary,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp),
+                    .defaultMinSize(minHeight = CloseTalkerSizes.touchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = "Check for updates",
-                    tint = if (isBusy) CloseTalkerColors.OnSurfaceVariant else CloseTalkerColors.Primary,
-                    modifier = Modifier.size(16.dp),
+                    tint = if (isBusy) CloseTalkerColors.OnSurfaceMuted else CloseTalkerColors.Primary,
+                    modifier = Modifier.size(CloseTalkerSizes.spinner),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(CloseTalkerSpacing.sm))
                 Text(
-                    text = if (status is UpdateStatus.Checking) "Checking…" else "Check for Updates",
-                    color = if (isBusy) CloseTalkerColors.OnSurfaceVariant else CloseTalkerColors.Primary,
-                    fontWeight = FontWeight.SemiBold,
+                    text = if (status is UpdateStatus.Checking) "Checking…" else "Check for updates",
+                    color = if (isBusy) CloseTalkerColors.OnSurfaceMuted else CloseTalkerColors.Primary,
                 )
             }
         }
@@ -530,14 +505,14 @@ private fun ReleaseAvailableSection(
     onDownload: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = CloseTalkerColors.SurfaceContainerLow,
-        border = BorderStroke(1.dp, CloseTalkerColors.Primary.copy(alpha = 0.4f)),
+        shape = CloseTalkerShapes.button,
+        color = CloseTalkerColors.SurfaceMuted,
+        border = BorderStroke(CloseTalkerSizes.hairline, CloseTalkerColors.Primary.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(CloseTalkerSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -546,15 +521,14 @@ private fun ReleaseAvailableSection(
             ) {
                 Text(
                     text = "Update available: ${release.tagName}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = CloseTalkerColors.Primary,
                 )
                 if (release.apkAsset.sizeBytes > 0L) {
                     Text(
                         text = formatMegabytes(release.apkAsset.sizeBytes),
-                        fontSize = 11.sp,
-                        color = CloseTalkerColors.OnSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CloseTalkerColors.OnSurfaceMuted,
                     )
                 }
             }
@@ -562,28 +536,27 @@ private fun ReleaseAvailableSection(
             if (release.body.isNotBlank()) {
                 Text(
                     text = release.body,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = CloseTalkerColors.OnSurface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 140.dp)
+                        .heightIn(max = CloseTalkerSizes.releaseNotesMaxHeight)
                         .verticalScroll(rememberScrollState()),
                 )
             }
 
             Button(
                 onClick = onDownload,
-                shape = RoundedCornerShape(8.dp),
+                shape = CloseTalkerShapes.button,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = CloseTalkerColors.Primary,
                     contentColor = CloseTalkerColors.OnPrimary,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp),
+                    .defaultMinSize(minHeight = CloseTalkerSizes.touchTarget),
             ) {
-                Text("Download & Install ${release.tagName}")
+                Text("Download and install ${release.tagName}")
             }
         }
     }
@@ -594,7 +567,7 @@ private fun UpdateDownloadProgressView(status: UpdateStatus.Downloading) {
     val fraction = status.progressFraction
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm),
     ) {
         val progressLabel = if (fraction != null) {
             val pct = (fraction * 100f).toInt()
@@ -604,27 +577,27 @@ private fun UpdateDownloadProgressView(status: UpdateStatus.Downloading) {
         }
         Text(
             text = progressLabel,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodyMedium,
             color = CloseTalkerColors.OnSurface,
         )
         if (fraction != null) {
             LinearProgressIndicator(
                 progress = { fraction },
                 color = CloseTalkerColors.Primary,
-                trackColor = CloseTalkerColors.OutlineVariant,
+                trackColor = CloseTalkerColors.Divider,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                    .height(CloseTalkerSizes.progressBar)
+                    .clip(CloseTalkerShapes.pill),
             )
         } else {
             LinearProgressIndicator(
                 color = CloseTalkerColors.Primary,
-                trackColor = CloseTalkerColors.OutlineVariant,
+                trackColor = CloseTalkerColors.Divider,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                    .height(CloseTalkerSizes.progressBar)
+                    .clip(CloseTalkerShapes.pill),
             )
         }
     }

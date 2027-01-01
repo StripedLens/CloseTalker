@@ -4,6 +4,7 @@ import com.closetalker.core.crypto.CryptoEncoding
 import com.closetalker.core.crypto.Ed25519
 import com.closetalker.core.crypto.Sha256
 import com.closetalker.core.crypto.X25519
+import com.closetalker.core.transport.PeerHello
 
 /**
  * Parsed representation of a peer's offline verification QR payload.
@@ -14,7 +15,13 @@ data class PeerVerificationPayload(
     val x25519PublicKey: ByteArray,
     val displayName: String,
     val isCodeVerified: Boolean,
+    /** Uncompressed P-256 key that secures chats; null in codes made by older versions. */
+    val chatPublicKey: ByteArray? = null,
 ) {
+    /** The ID this person's phone uses nearby, derived from the keys in the code. */
+    val deviceId: String
+        get() = DevicePublicKeys(ed25519PublicKey, x25519PublicKey, hardwareBacked = false).deviceId
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is PeerVerificationPayload) return false
@@ -22,7 +29,8 @@ data class PeerVerificationPayload(
             ed25519PublicKey.contentEquals(other.ed25519PublicKey) &&
             x25519PublicKey.contentEquals(other.x25519PublicKey) &&
             displayName == other.displayName &&
-            isCodeVerified == other.isCodeVerified
+            isCodeVerified == other.isCodeVerified &&
+            chatPublicKey.contentEquals(other.chatPublicKey)
     }
 
     override fun hashCode(): Int {
@@ -31,6 +39,7 @@ data class PeerVerificationPayload(
         result = 31 * result + x25519PublicKey.contentHashCode()
         result = 31 * result + displayName.hashCode()
         result = 31 * result + isCodeVerified.hashCode()
+        result = 31 * result + chatPublicKey.contentHashCode()
         return result
     }
 }
@@ -41,6 +50,9 @@ data class PeerVerificationPayload(
  */
 object PeerIdentityCodec {
     private const val QR_SCHEME_PREFIX = "closetalker://v1/peer?"
+    private const val MAX_RAW_PAYLOAD_LENGTH = 1_024
+    private const val CHAT_KEY_SIZE_BYTES = 65
+    private const val UNCOMPRESSED_POINT_PREFIX: Byte = 0x04
     private const val CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
     /**
@@ -58,8 +70,10 @@ object PeerIdentityCodec {
         val input = ByteArray(ed25519PublicKey.size + x25519PublicKey.size)
         ed25519PublicKey.copyInto(input, destinationOffset = 0)
         x25519PublicKey.copyInto(input, destinationOffset = ed25519PublicKey.size)
-        val hash = Sha256.digest(input)
+        return formatPeerCode(Sha256.digest(input))
+    }
 
+    private fun formatPeerCode(hash: ByteArray): String {
         val num = (((hash[0].toInt() and 0xff) shl 8) or (hash[1].toInt() and 0xff)) % 10000
         val digits = num.toString().padStart(4, '0')
         val c1 = CROCKFORD_BASE32[(hash[2].toInt() and 0xff) % CROCKFORD_BASE32.length]
@@ -78,14 +92,40 @@ object PeerIdentityCodec {
         ed25519PublicKey: ByteArray,
         x25519PublicKey: ByteArray,
         displayName: String,
+        chatPublicKey: ByteArray?,
     ): String {
         val trimmedName = displayName.trim().ifEmpty { "CloseTalker" }
         val peerCode = derivePeerCode(ed25519PublicKey, x25519PublicKey)
         val edEncoded = CryptoEncoding.toBase64Url(ed25519PublicKey)
         val xEncoded = CryptoEncoding.toBase64Url(x25519PublicKey)
-        val encodedName = percentEncode(trimmedName)
-        return "${QR_SCHEME_PREFIX}code=$peerCode&ed=$edEncoded&x=$xEncoded&name=$encodedName"
+        val keyField = chatPublicKey?.let { key ->
+            require(key.size == CHAT_KEY_SIZE_BYTES) { "chatPublicKey must be 65 bytes" }
+            "&k=${CryptoEncoding.toBase64Url(key)}"
+        }.orEmpty()
+        val withoutName = "${QR_SCHEME_PREFIX}code=$peerCode&ed=$edEncoded&x=$xEncoded$keyField&name="
+        // The name is the only part that can be shortened when it would overflow the QR code.
+        return withoutName + percentEncodeWithin(
+            trimmedName,
+            maxLength = QrCodeMatrix.MAX_PAYLOAD_BYTES - withoutName.length,
+        )
     }
+
+    fun encodeQrPayload(
+        ed25519PublicKey: ByteArray,
+        x25519PublicKey: ByteArray,
+        displayName: String,
+    ): String = encodeQrPayload(ed25519PublicKey, x25519PublicKey, displayName, chatPublicKey = null)
+
+    fun encodeQrPayload(
+        publicKeys: DevicePublicKeys,
+        displayName: String,
+        chatPublicKey: ByteArray?,
+    ): String = encodeQrPayload(
+        publicKeys.ed25519PublicKey,
+        publicKeys.x25519PublicKey,
+        displayName,
+        chatPublicKey,
+    )
 
     fun encodeQrPayload(publicKeys: DevicePublicKeys, displayName: String): String =
         encodeQrPayload(publicKeys.ed25519PublicKey, publicKeys.x25519PublicKey, displayName)
@@ -95,6 +135,7 @@ object PeerIdentityCodec {
      * the cryptographic public keys without contacting any server.
      */
     fun parseAndVerifyQrPayload(raw: String): PeerVerificationPayload? {
+        if (raw.length > MAX_RAW_PAYLOAD_LENGTH) return null
         val trimmed = raw.trim()
         if (!trimmed.startsWith(QR_SCHEME_PREFIX)) return null
         val query = trimmed.removePrefix(QR_SCHEME_PREFIX)
@@ -118,15 +159,34 @@ object PeerIdentityCodec {
             return null
         }
 
+        val chatKey = params["k"]?.let { encoded ->
+            val bytes = runCatching { CryptoEncoding.fromBase64Url(encoded) }.getOrNull() ?: return null
+            if (bytes.size != CHAT_KEY_SIZE_BYTES || bytes[0] != UNCOMPRESSED_POINT_PREFIX) return null
+            bytes
+        }
+
         val expectedCode = derivePeerCode(edBytes, xBytes)
-        val decodedName = percentDecode(nameRaw)
+        val decodedName = PeerHello.cleanDisplayName(percentDecode(nameRaw))
         return PeerVerificationPayload(
             peerCode = code.uppercase(),
             ed25519PublicKey = edBytes,
             x25519PublicKey = xBytes,
             displayName = decodedName,
             isCodeVerified = code.equals(expectedCode, ignoreCase = true),
+            chatPublicKey = chatKey,
         )
+    }
+
+    /**
+     * Derives the short peer code from a device ID seen nearby, or null if the ID was not derived
+     * from identity keys. Both come from the same hash, so a typed code can find a nearby phone.
+     * With only about ten million codes, a match is a way to find someone and never proof of identity.
+     */
+    fun peerCodeForDeviceId(deviceId: String): String? {
+        val hex = deviceId.removePrefix("ct-")
+        if (hex.length != 24 || hex.length == deviceId.length) return null
+        val hash = runCatching { CryptoEncoding.fromHex(hex) }.getOrNull() ?: return null
+        return formatPeerCode(hash)
     }
 
     /**
@@ -140,6 +200,20 @@ object PeerIdentityCodec {
             if (normalized[i] !in '0'..'9') return false
         }
         return normalized[8] in CROCKFORD_BASE32 && normalized[9] in CROCKFORD_BASE32
+    }
+
+    private fun percentEncodeWithin(input: String, maxLength: Int): String {
+        val out = StringBuilder()
+        var i = 0
+        while (i < input.length) {
+            val isPair = input[i].isHighSurrogate() && i + 1 < input.length && input[i + 1].isLowSurrogate()
+            val next = i + if (isPair) 2 else 1
+            val encoded = percentEncode(input.substring(i, next))
+            if (out.length + encoded.length > maxLength) break
+            out.append(encoded)
+            i = next
+        }
+        return out.toString()
     }
 
     private fun percentEncode(input: String): String {
@@ -201,6 +275,9 @@ class QrCodeMatrix(
     }
 
     companion object {
+        /** Largest payload that fits Version 10-L, the biggest code this generator draws. */
+        const val MAX_PAYLOAD_BYTES: Int = 271
+
         // Version 1..10 Level L parameters: totalDataCodewords, ecCodewordsPerBlock, numBlocks
         private val DATA_CODEWORDS_L = intArrayOf(0, 19, 34, 55, 80, 108, 136, 156, 194, 232, 274)
         private val EC_PER_BLOCK_L = intArrayOf(0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18)
