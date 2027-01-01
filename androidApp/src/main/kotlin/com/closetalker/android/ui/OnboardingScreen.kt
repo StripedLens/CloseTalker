@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,32 +61,39 @@ fun OnboardingScreen(
 ) {
     Scaffold(
         containerColor = CloseTalkerColors.Surface,
+        contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets,
         bottomBar = {
             Surface(
                 color = CloseTalkerColors.Surface,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                ) {
-                    Button(
-                        onClick = onContinueToDiscovery,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        color = CloseTalkerColors.OutlineVariant.copy(alpha = 0.5f),
+                    )
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CloseTalkerColors.PrimaryContainer,
-                            contentColor = CloseTalkerColors.OnPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                            .windowInsetsPadding(CloseTalkerWindowInsets.bottomBarWithImeInsets)
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
-                        Text(
-                            text = "Continue to Discovery",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        Button(
+                            onClick = onContinueToDiscovery,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CloseTalkerColors.PrimaryContainer,
+                                contentColor = CloseTalkerColors.OnPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = "Continue to Discovery",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
@@ -94,9 +103,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(top = 32.dp, bottom = 24.dp),
+                .padding(top = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             // Top Section

@@ -11,14 +11,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -140,6 +143,7 @@ fun CloseTalkerApp(
             else -> {
                 Scaffold(
                     containerColor = CloseTalkerColors.Surface,
+                    contentWindowInsets = CloseTalkerWindowInsets.scaffoldContentInsets,
                     topBar = { CloseTalkerTopBar() },
                     bottomBar = {
                         CloseTalkerBottomNavBar(
@@ -152,6 +156,8 @@ fun CloseTalkerApp(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
+                            .imePadding()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -203,47 +209,53 @@ private fun CloseTalkerTopBar() {
         color = CloseTalkerColors.SurfaceContainerLowest,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SensorsGlyph(color = CloseTalkerColors.Primary)
-                Text(
-                    text = "CloseTalker",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CloseTalkerColors.OnSurface,
-                )
-            }
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CloseTalkerColors.SurfaceContainerLow)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .fillMaxWidth()
+                    .windowInsetsPadding(CloseTalkerWindowInsets.topBarInsets)
+                    .height(56.dp)
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SensorsGlyph(color = CloseTalkerColors.Primary)
+                    Text(
+                        text = "CloseTalker",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CloseTalkerColors.OnSurface,
+                    )
+                }
+                Row(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(CloseTalkerColors.Primary),
-                )
-                Text(
-                    text = "Offline",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = CloseTalkerColors.OnSurfaceVariant,
-                )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CloseTalkerColors.SurfaceContainerLow)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(CloseTalkerColors.Primary),
+                    )
+                    Text(
+                        text = "Offline",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CloseTalkerColors.OnSurfaceVariant,
+                    )
+                }
             }
+            HorizontalDivider(
+                color = CloseTalkerColors.OutlineVariant.copy(alpha = 0.5f),
+            )
         }
     }
 }
@@ -1213,36 +1225,40 @@ private fun CloseTalkerBottomNavBar(
 ) {
     Surface(
         color = CloseTalkerColors.SurfaceContainerLowest,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(width = 1.dp, color = CloseTalkerColors.OutlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CloseTalkerTab.entries.forEach { tab ->
-                val selected = tab == activeTab
-                val bg = if (selected) CloseTalkerColors.PrimaryFixed else Color.Transparent
-                val fg = if (selected) CloseTalkerColors.OnPrimaryFixed else CloseTalkerColors.OnSurfaceVariant
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bg)
-                        .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = tab.label,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fg,
-                    )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(
+                color = CloseTalkerColors.OutlineVariant.copy(alpha = 0.5f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(CloseTalkerWindowInsets.bottomBarInsets)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CloseTalkerTab.entries.forEach { tab ->
+                    val selected = tab == activeTab
+                    val bg = if (selected) CloseTalkerColors.PrimaryFixed else Color.Transparent
+                    val fg = if (selected) CloseTalkerColors.OnPrimaryFixed else CloseTalkerColors.OnSurfaceVariant
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bg)
+                            .clickable { onSelectTab(tab) }
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fg,
+                        )
+                    }
                 }
             }
         }
