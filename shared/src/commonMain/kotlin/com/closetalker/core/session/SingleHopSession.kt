@@ -1,5 +1,6 @@
 package com.closetalker.core.session
 
+import com.closetalker.core.CoreLimits
 import com.closetalker.core.crypto.CryptoEncoding
 import com.closetalker.core.crypto.NoiseTransportSession
 import com.closetalker.core.discovery.DiscoveredPeer
@@ -30,9 +31,9 @@ data class SingleHopSession(
     val handshakeHashHex: String? = null,
 ) {
     init {
-        require(sessionId.isNotBlank()) { "sessionId must not be blank" }
-        require(localDeviceId.isNotBlank()) { "localDeviceId must not be blank" }
-        require(remotePeerId.isNotBlank()) { "remotePeerId must not be blank" }
+        CoreLimits.requireValidIdentifier(sessionId, "sessionId")
+        CoreLimits.requireValidIdentifier(localDeviceId, "localDeviceId")
+        CoreLimits.requireValidIdentifier(remotePeerId, "remotePeerId")
         require(localDeviceId != remotePeerId) { "Cannot open a session with the local device itself" }
         require(hopCount == 1) {
             "CloseTalker strictly supports single-hop direct sessions only (hopCount must be 1)."
@@ -54,10 +55,19 @@ interface SessionStateMachine {
 
 /**
  * Default single-hop session state machine shared across Android and iOS.
- * Generates unpredictable random pending IDs while CONNECTING and binds the final
- * [SingleHopSession.sessionId] to the Noise handshake hash `h` upon handshake completion.
+ * Generates unpredictable random pending IDs while CONNECTING, binds the final
+ * [SingleHopSession.sessionId] to the Noise handshake hash `h` upon handshake completion,
+ * enforces a maximum active session cap, and evicts TERMINATED sessions immediately on close.
  */
-class DefaultSingleHopSessionManager : SessionStateMachine {
+class DefaultSingleHopSessionManager(
+    val maxActiveSessions: Int = CoreLimits.MAX_ACTIVE_SESSIONS,
+) : SessionStateMachine {
+    constructor() : this(CoreLimits.MAX_ACTIVE_SESSIONS)
+
+    init {
+        require(maxActiveSessions > 0) { "maxActiveSessions must be positive" }
+    }
+
     private val sessions = linkedMapOf<String, SingleHopSession>()
 
     override fun activeSessions(): List<SingleHopSession> =
@@ -65,9 +75,14 @@ class DefaultSingleHopSessionManager : SessionStateMachine {
             it.status == SessionStatus.CONNECTING || it.status == SessionStatus.CONNECTED
         }
 
+    fun storedSessionCount(): Int = sessions.size
+
     override fun openSession(localDeviceId: String, peer: DiscoveredPeer): SingleHopSession {
         require(peer.isDirectNeighbor) {
             "Cannot open a session with a non-direct peer; multi-hop relaying is prohibited."
+        }
+        check(sessions.size < maxActiveSessions) {
+            "Maximum active session limit ($maxActiveSessions) reached; close an existing session before opening a new one."
         }
         val pendingId = "pending-${CryptoEncoding.toHex(secureRandomBytes(16))}"
         val session = SingleHopSession(
@@ -114,10 +129,8 @@ class DefaultSingleHopSessionManager : SessionStateMachine {
     }
 
     override fun closeSession(sessionId: String): SingleHopSession {
-        val existing = requireNotNull(sessions[sessionId]) { "Unknown sessionId: $sessionId" }
-        val updated = existing.copy(status = SessionStatus.TERMINATED)
-        sessions[sessionId] = updated
-        return updated
+        val existing = requireNotNull(sessions.remove(sessionId)) { "Unknown sessionId: $sessionId" }
+        return existing.copy(status = SessionStatus.TERMINATED)
     }
 
     override fun getSession(sessionId: String): SingleHopSession? = sessions[sessionId]

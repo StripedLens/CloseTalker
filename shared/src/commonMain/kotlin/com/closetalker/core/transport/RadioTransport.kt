@@ -1,5 +1,6 @@
 package com.closetalker.core.transport
 
+import com.closetalker.core.CoreLimits
 import com.closetalker.core.discovery.RadioMedium
 
 /**
@@ -26,15 +27,18 @@ data class TransportFrame(
     val maxHops: Int = 1,
 ) {
     init {
-        require(sessionId.isNotBlank()) { "sessionId must not be blank" }
-        require(senderId.isNotBlank()) { "senderId must not be blank" }
-        require(recipientId.isNotBlank()) { "recipientId must not be blank" }
+        CoreLimits.requireValidIdentifier(sessionId, "sessionId")
+        CoreLimits.requireValidIdentifier(senderId, "senderId")
+        CoreLimits.requireValidIdentifier(recipientId, "recipientId")
+        require(payload.size <= CoreLimits.MAX_PAYLOAD_BYTES) {
+            "payload size (${payload.size} bytes) exceeds maximum of ${CoreLimits.MAX_PAYLOAD_BYTES} bytes"
+        }
         require(maxHops == 1) {
             "Multi-hop mesh relaying is prohibited; maxHops must always be 1."
         }
     }
 
-    fun payloadAsUtf8(): String = payload.decodeToString()
+    fun payloadAsUtf8(): String = payload.decodeToString(throwOnInvalidSequence = true)
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

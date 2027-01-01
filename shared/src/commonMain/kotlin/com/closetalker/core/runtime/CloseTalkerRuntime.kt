@@ -1,5 +1,6 @@
 package com.closetalker.core.runtime
 
+import com.closetalker.core.CoreLimits
 import com.closetalker.core.crypto.Ed25519
 import com.closetalker.core.crypto.InMemoryNoiseKeyStorage
 import com.closetalker.core.crypto.NoiseHandshakeState
@@ -366,7 +367,7 @@ object CoreContractVerifier {
         )
         if (xxAliceSession != null && xxBobSession != null) {
             val encFrame = xxAliceSession.encryptFrame("alice", "bob", "secret-e2ee-msg".encodeToByteArray())
-            check("noise_wire_not_plaintext", !encFrame.payloadAsUtf8().contains("secret-e2ee-msg"))
+            check("noise_wire_not_plaintext", !encFrame.payload.decodeToString(throwOnInvalidSequence = false).contains("secret-e2ee-msg"))
             val decBytes = xxBobSession.decryptFrame(encFrame)
             check("noise_transport_roundtrip", decBytes.decodeToString() == "secret-e2ee-msg")
 
@@ -409,9 +410,111 @@ object CoreContractVerifier {
 
         // Confirm DirectChatEngine wire frames never leak plaintext message bodies
         val wireContainsPlaintext = bus.allTransmittedFrames().any { f ->
-            f.payloadAsUtf8().contains("Single-hop ping")
+            f.payload.decodeToString(throwOnInvalidSequence = false).contains("Single-hop ping")
         }
         check("direct_chat_wire_encrypted", !wireContainsPlaintext)
+
+        // 9. Strict input bounds, UTF-8 validation, and bounded peer/session table eviction
+        val rejectedOversizedPayload = runCatching {
+            TransportFrame(
+                sessionId = "s-bound",
+                senderId = "alice",
+                recipientId = "bob",
+                payload = ByteArray(CoreLimits.MAX_PAYLOAD_BYTES + 1),
+                maxHops = 1,
+            )
+        }.isFailure
+        check("reject_oversized_transport_payload", rejectedOversizedPayload)
+
+        val rejectedInvalidFrameId = runCatching {
+            TransportFrame(
+                sessionId = "bad|id\n",
+                senderId = "alice",
+                recipientId = "bob",
+                payload = byteArrayOf(1),
+                maxHops = 1,
+            )
+        }.isFailure
+        check("reject_invalid_transport_identifier", rejectedInvalidFrameId)
+
+        val invalidUtf8Frame = TransportFrame(
+            sessionId = "s-utf8",
+            senderId = "alice",
+            recipientId = "bob",
+            payload = byteArrayOf(0xFF.toByte(), 0xFE.toByte()),
+            maxHops = 1,
+        )
+        val rejectedInvalidUtf8 = runCatching { invalidUtf8Frame.payloadAsUtf8() }
+            .exceptionOrNull() is CharacterCodingException
+        check("reject_invalid_utf8_payload", rejectedInvalidUtf8)
+
+        val rejectedMalformedPeer = runCatching {
+            DiscoveredPeer(
+                peerId = "peer-ctrl",
+                displayName = "Bad\u0000Name",
+                medium = RadioMedium.BLUETOOTH_LE,
+                signalStrengthDbm = -60,
+                lastSeenEpochMs = 1L,
+            )
+        }.isFailure && runCatching {
+            DiscoveredPeer(
+                peerId = "peer-rssi",
+                displayName = "Valid Name",
+                medium = RadioMedium.BLUETOOTH_LE,
+                signalStrengthDbm = CoreLimits.MAX_RSSI_DBM + 1,
+                lastSeenEpochMs = 1L,
+            )
+        }.isFailure && runCatching {
+            DiscoveredPeer(
+                peerId = "peer-ts",
+                displayName = "Valid Name",
+                medium = RadioMedium.BLUETOOTH_LE,
+                signalStrengthDbm = -60,
+                lastSeenEpochMs = -1L,
+            )
+        }.isFailure
+        check("reject_malformed_discovered_peer", rejectedMalformedPeer)
+
+        val boundedDiscovery = StubPeerDiscoveryService(maxPeers = 2)
+        val evictedPeerIds = mutableListOf<String>()
+        boundedDiscovery.startDiscovery(
+            object : PeerDiscoveryListener {
+                override fun onPeerDiscovered(peer: DiscoveredPeer) = Unit
+                override fun onPeerLost(peerId: String) {
+                    evictedPeerIds.add(peerId)
+                }
+
+                override fun onDiscoveryStateChanged(state: DiscoveryState) = Unit
+            },
+        )
+        val peerA = DiscoveredPeer("peer-a", "Peer A", RadioMedium.BLUETOOTH_LE, -55, 100L)
+        val peerB = DiscoveredPeer("peer-b", "Peer B", RadioMedium.BLUETOOTH_LE, -60, 200L)
+        val peerC = DiscoveredPeer("peer-c", "Peer C", RadioMedium.BLUETOOTH_LE, -65, 300L)
+        boundedDiscovery.simulatePeerFound(peerA)
+        boundedDiscovery.simulatePeerFound(peerB)
+        boundedDiscovery.simulatePeerFound(peerA.copy(lastSeenEpochMs = 250L))
+        boundedDiscovery.simulatePeerFound(peerC)
+        val remainingIds = boundedDiscovery.currentPeers().map { it.peerId }
+        check(
+            "discovery_lru_eviction",
+            remainingIds == listOf("peer-a", "peer-c") && evictedPeerIds == listOf("peer-b"),
+        )
+        boundedDiscovery.stopDiscovery()
+
+        val boundedSessions = DefaultSingleHopSessionManager(maxActiveSessions = 2)
+        val s1 = boundedSessions.openSession("local-dev", peerA)
+        val s2 = boundedSessions.openSession("local-dev", peerB)
+        val rejectedOverCap = runCatching { boundedSessions.openSession("local-dev", peerC) }.isFailure
+        boundedSessions.closeSession(s1.sessionId)
+        val s3 = boundedSessions.openSession("local-dev", peerC)
+        boundedSessions.closeSession(s2.sessionId)
+        boundedSessions.closeSession(s3.sessionId)
+        check(
+            "session_table_bounded_and_evicts_terminated",
+            rejectedOverCap &&
+                boundedSessions.getSession(s1.sessionId) == null &&
+                boundedSessions.storedSessionCount() == 0,
+        )
 
         return ContractVerificationReport(
             passed = failures.isEmpty(),
