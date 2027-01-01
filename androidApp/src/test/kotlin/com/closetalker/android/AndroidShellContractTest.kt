@@ -110,8 +110,30 @@ class AndroidShellContractTest {
             "Manifest must declare local network state permission for Wi-Fi Aware sockets",
         )
         assertTrue(
-            manifestXml.contains("tools:node=\"remove\""),
-            "Manifest must actively guard against transitive INTERNET permission merges",
+            manifestXml.contains("android.permission.INTERNET"),
+            "Manifest must declare INTERNET for optional GitHub Releases update checks",
+        )
+        assertTrue(
+            manifestXml.contains("android.permission.REQUEST_INSTALL_PACKAGES"),
+            "Manifest must declare REQUEST_INSTALL_PACKAGES for in-app APK updates",
+        )
+        assertTrue(
+            manifestXml.contains("android:usesCleartextTraffic=\"false\""),
+            "Manifest must enforce HTTPS-only traffic (usesCleartextTraffic=false)",
+        )
+        assertTrue(
+            manifestXml.contains("androidx.core.content.FileProvider"),
+            "Manifest must declare scoped FileProvider for update APK installs",
+        )
+        assertTrue(
+            manifestXml.contains("android:exported=\"false\""),
+            "FileProvider must remain non-exported",
+        )
+        val filePathsFile = File("src/main/res/xml/file_paths.xml")
+        assertTrue(filePathsFile.exists(), "res/xml/file_paths.xml should exist")
+        assertTrue(
+            filePathsFile.readText().contains("path=\"updates/\""),
+            "FileProvider paths must be scoped strictly to updates/",
         )
     }
 

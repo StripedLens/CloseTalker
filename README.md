@@ -10,10 +10,10 @@ CloseTalker is an offline-first, single-hop local radio messaging foundation bui
   - Single-hop session state machine (`com.closetalker.core.session.SessionStateMachine`)
   - Native radio transport adapters (`com.closetalker.core.transport.RadioTransportAdapter`)
   - Runtime readiness & portable contract verifier (`com.closetalker.core.runtime.CloseTalkerRuntime`, `CoreContractVerifier`)
-- **Android Shell (`androidApp`)**: Jetpack Compose application packaged as a self-contained universal APK (no ABI/density splits, no Google Play dependency metadata). Explicitly excludes `android.permission.INTERNET` at manifest merge time (`tools:node="remove"`) and declares stubbed Bluetooth LE and local Wi-Fi permissions + lifecycle hooks.
+- **Android Shell (`androidApp`)**: Jetpack Compose application packaged as a self-contained universal APK (no ABI/density splits, no Google Play dependency metadata). Core messaging and first-launch onboarding run 100% offline using Bluetooth LE and local Wi-Fi permissions + lifecycle hooks; `android.permission.INTERNET` and `android.permission.REQUEST_INSTALL_PACKAGES` are declared strictly for optional, HTTPS-only in-app GitHub Releases APK update checks with SHA-256 verification.
 - **iOS Shell (`iosApp`)**: SwiftUI Xcode project linking the static `Shared.xcframework` with all runtime dependencies bundled locally inside the app archive. Declares stubbed Bluetooth (`NSBluetoothAlwaysUsageDescription`) and local Wi-Fi (`NSLocalNetworkUsageDescription`, `_closetalker._tcp`) keys + `scenePhase` lifecycle hooks.
 - **Strict Non-Goals / Guardrails**:
-  - Zero internet access, zero remote accounts, zero external servers, and zero cloud push notifications.
+  - 100% offline-capable core messaging and first launch — zero remote accounts, zero external messaging servers, zero telemetry, and zero cloud push notifications. Optional GitHub Releases update checks fail silently when offline.
   - Strictly single-hop direct peer communication (`hopCount == 1`, `maxHops == 1`); multi-hop mesh relaying is rejected by core contract.
 
 ---
@@ -114,7 +114,7 @@ For local unsigned release testing only, explicitly opt in with `-PallowUnsigned
 
 ### Deterministic Offline Build & Verification
 
-Run the offline verification script (builds universal APKs with `--offline`, runs `shared` and `androidApp` unit tests, cleans stale `dist/*.apk` and `dist/SHA256SUMS`, verifies `android.permission.INTERNET` is absent via `aapt2`, verifies APK signatures via `apksigner verify`, and writes `dist/SHA256SUMS` for the staged APKs):
+Run the offline verification script (builds universal APKs with `--offline`, runs `shared` and `androidApp` unit tests, cleans stale `dist/*.apk` and `dist/SHA256SUMS`, inspects APK permissions via `aapt2` to reject cloud push/ad-tracking permissions, verifies APK signatures via `apksigner verify`, and writes `dist/SHA256SUMS` for the staged APKs):
 
 ```bash
 ./scripts/verify-offline-build.sh
@@ -180,7 +180,7 @@ Add the following four Repository Secrets in GitHub (**Settings -> Secrets and v
 - **Option B — Manual workflow trigger:**
   Open **Actions -> Release Signed Android APK -> Run workflow**, enter a semantic version tag (e.g. `v0.1.0`), and start the run.
 
-The workflow validates the version format, runs unit tests and `./scripts/check-offline-manifest.sh`, derives Android `versionCode` deterministically (`major * 10000 + minor * 100 + patch`), builds and signs `:androidApp:assembleRelease`, verifies `android.permission.INTERNET` is absent via `aapt2`, verifies the signature via `apksigner verify --verbose`, deletes the temporary keystore file, and publishes `CloseTalker-<version>.apk` and `SHA256SUMS` to GitHub Releases.
+The workflow validates the version format, runs unit tests and `./scripts/check-offline-manifest.sh`, derives Android `versionCode` deterministically (`major * 10000 + minor * 100 + patch`), builds and signs `:androidApp:assembleRelease`, verifies APK permissions via `aapt2`, verifies the signature via `apksigner verify --verbose`, deletes the temporary keystore file, and publishes `CloseTalker-<version>.apk` and `SHA256SUMS` to GitHub Releases.
 
 For local versioned builds, you can pass `-PversionName=0.1.0` (and optionally `-PversionCode=100`, or `CLOSETALKER_VERSION_NAME` / `CLOSETALKER_VERSION_CODE`) to `./gradlew`.
 

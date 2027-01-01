@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verifies deterministic offline Android build, confirms android.permission.INTERNET is absent,
-# verifies APK signatures with apksigner, and generates SHA-256 checksums for staged APKs.
+# Verifies deterministic offline Android build, inspects APK permissions via aapt2
+# (allowing android.permission.INTERNET strictly for optional GitHub Releases updates while
+# rejecting cloud push / ad-tracking permissions), verifies APK signatures with apksigner,
+# and generates SHA-256 checksums for staged APKs.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -142,10 +144,14 @@ for apk in "${APK_FILES[@]}"; do
   echo "==> Verifying permissions in $apk_name..."
   PERMS="$("$AAPT2_BIN" dump permissions "$apk")"
   echo "$PERMS"
-  if echo "$PERMS" | grep -q "android.permission.INTERNET"; then
-    echo "ERROR: Forbidden permission android.permission.INTERNET found in $apk!" >&2
-    exit 1
-  fi
+  for forbidden in \
+    "com.google.android.c2dm.permission.RECEIVE" \
+    "com.google.android.gms.permission.AD_ID"; do
+    if echo "$PERMS" | grep -q "$forbidden"; then
+      echo "ERROR: Forbidden cloud/tracking permission $forbidden found in $apk!" >&2
+      exit 1
+    fi
+  done
 
   if [ "$apk_name" = "androidApp-release-unsigned.apk" ]; then
     echo "WARNING: Skipping apksigner verify for $apk_name because unsigned release opt-in is enabled."
