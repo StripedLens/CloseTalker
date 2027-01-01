@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -41,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,9 @@ import com.closetalker.core.discovery.SignalQuality
 import com.closetalker.core.discovery.TrackedPeer
 import com.closetalker.core.messaging.DirectChatUiSnapshot
 import com.closetalker.core.messaging.ThreadSummaryItem
+import com.closetalker.core.onboarding.AppDestination
+import com.closetalker.core.onboarding.OnboardingUiState
+import com.closetalker.core.onboarding.RadioPermissionGroup
 import com.closetalker.core.runtime.RuntimeReadiness
 import com.closetalker.core.storage.DeliveryState
 import com.closetalker.core.storage.DirectMessage
@@ -78,52 +84,112 @@ private enum class CloseTalkerTab(val label: String) {
 @Composable
 fun CloseTalkerApp(
     readiness: RuntimeReadiness,
+    onboardingState: OnboardingUiState,
     chatSnapshot: DirectChatUiSnapshot,
+    onDisplayNameDraftChange: (String) -> Unit = {},
+    onCompleteOnboarding: () -> Unit = {},
+    onUpdateDisplayName: (String) -> Unit = {},
+    onRequestPermission: (RadioPermissionGroup) -> Unit = {},
+    onOpenSystemSettings: () -> Unit = {},
+    onVerifyPeerInput: (String) -> Unit = {},
+    onResetIdentity: () -> Unit = {},
     onSelectPeer: (String) -> Unit = {},
     onSendMessage: (String) -> Unit = {},
     onRetryMessage: (String) -> Unit = {},
 ) {
     var activeTab by rememberSaveable { mutableStateOf(CloseTalkerTab.NEARBY) }
+    var showIdentityCard by remember { mutableStateOf(false) }
 
     CloseTalkerTheme {
-        Scaffold(
-            containerColor = CloseTalkerColors.Surface,
-            topBar = { CloseTalkerTopBar() },
-            bottomBar = {
-                CloseTalkerBottomNavBar(
-                    activeTab = activeTab,
-                    onSelectTab = { activeTab = it },
-                )
-            },
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                when (activeTab) {
-                    CloseTalkerTab.NEARBY -> NearbyAndDirectChatScreen(
-                        snapshot = chatSnapshot,
-                        onSelectPeer = onSelectPeer,
-                        onSendMessage = onSendMessage,
-                        onRetryMessage = onRetryMessage,
-                    )
-
-                    CloseTalkerTab.CHATS -> LocalChatsScreen(
-                        snapshot = chatSnapshot,
-                        onOpenThread = { peerId ->
-                            onSelectPeer(peerId)
-                            activeTab = CloseTalkerTab.NEARBY
+        when {
+            showIdentityCard -> {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = CloseTalkerColors.Surface,
+                ) {
+                    IdentityCardScreen(
+                        state = onboardingState,
+                        onUpdateDisplayName = onUpdateDisplayName,
+                        onVerifyPeerInput = onVerifyPeerInput,
+                        onResetIdentity = {
+                            showIdentityCard = false
+                            onResetIdentity()
                         },
+                        onClose = { showIdentityCard = false },
                     )
+                }
+            }
 
-                    CloseTalkerTab.SETTINGS -> OfflineSettingsScreen(
-                        readiness = readiness,
-                        snapshot = chatSnapshot,
+            onboardingState.destination == AppDestination.ONBOARDING -> {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = CloseTalkerColors.Surface,
+                ) {
+                    OnboardingScreen(
+                        state = onboardingState,
+                        onDisplayNameChange = onDisplayNameDraftChange,
+                        onRequestPermission = onRequestPermission,
+                        onOpenSystemSettings = onOpenSystemSettings,
+                        onPreviewIdentityCard = { showIdentityCard = true },
+                        onContinueToDiscovery = onCompleteOnboarding,
                     )
+                }
+            }
+
+            else -> {
+                Scaffold(
+                    containerColor = CloseTalkerColors.Surface,
+                    topBar = { CloseTalkerTopBar() },
+                    bottomBar = {
+                        CloseTalkerBottomNavBar(
+                            activeTab = activeTab,
+                            onSelectTab = { activeTab = it },
+                        )
+                    },
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        when (activeTab) {
+                            CloseTalkerTab.NEARBY -> {
+                                if (onboardingState.hasMissingRadioPermissions) {
+                                    RadioPermissionsChecklistCard(
+                                        permissions = onboardingState.radioPermissions,
+                                        onRequestPermission = onRequestPermission,
+                                        onOpenSystemSettings = onOpenSystemSettings,
+                                    )
+                                }
+                                NearbyAndDirectChatScreen(
+                                    snapshot = chatSnapshot,
+                                    onSelectPeer = onSelectPeer,
+                                    onSendMessage = onSendMessage,
+                                    onRetryMessage = onRetryMessage,
+                                )
+                            }
+
+                            CloseTalkerTab.CHATS -> LocalChatsScreen(
+                                snapshot = chatSnapshot,
+                                onOpenThread = { peerId ->
+                                    onSelectPeer(peerId)
+                                    activeTab = CloseTalkerTab.NEARBY
+                                },
+                            )
+
+                            CloseTalkerTab.SETTINGS -> OfflineSettingsScreen(
+                                readiness = readiness,
+                                onboardingState = onboardingState,
+                                snapshot = chatSnapshot,
+                                onOpenIdentityCard = { showIdentityCard = true },
+                                onRequestPermission = onRequestPermission,
+                                onOpenSystemSettings = onOpenSystemSettings,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -907,15 +973,75 @@ private fun ThreadSummaryRow(
 @Composable
 private fun OfflineSettingsScreen(
     readiness: RuntimeReadiness,
+    onboardingState: OnboardingUiState,
     snapshot: DirectChatUiSnapshot,
+    onOpenIdentityCard: () -> Unit,
+    onRequestPermission: (RadioPermissionGroup) -> Unit,
+    onOpenSystemSettings: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
-            text = "Offline Radio & Storage",
+            text = "Offline Identity & Radio",
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             color = CloseTalkerColors.OnSurface,
         )
+
+        // Local Identity Summary Card (opens full QR / peer verification / edit / reset)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CloseTalkerColors.SurfaceContainerLowest)
+                .border(1.dp, CloseTalkerColors.OutlineVariant, RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenIdentityCard)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            QrCodeView(
+                payload = onboardingState.qrPayload,
+                modifier = Modifier.size(56.dp),
+                innerPadding = 4.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = onboardingState.identity?.displayName ?: snapshot.localDisplayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CloseTalkerColors.OnSurface,
+                )
+                Text(
+                    text = onboardingState.peerCode,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = CloseTalkerColors.PrimaryContainer,
+                )
+                Text(
+                    text = "Tap to show QR, verify peers, or edit",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CloseTalkerColors.OnSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = onOpenIdentityCard,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, CloseTalkerColors.OutlineVariant),
+            ) {
+                Text("Identity", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (onboardingState.hasMissingRadioPermissions) {
+            RadioPermissionsChecklistCard(
+                permissions = onboardingState.radioPermissions,
+                onRequestPermission = onRequestPermission,
+                onOpenSystemSettings = onOpenSystemSettings,
+            )
+        }
 
         DiagnosticsCard(
             title = "Local Runtime Readiness",
@@ -925,7 +1051,8 @@ private fun OfflineSettingsScreen(
                 "Offline-Only Mode" to if (readiness.offlineOnlyMode) "Enabled (no internet permission)" else "Disabled",
                 "Topology" to if (readiness.singleHopOnly) "Single-hop direct only" else "Unsupported",
                 "Cloud Push" to if (readiness.cloudPushDisabled) "Disabled" else "Enabled",
-                "Local Identity" to snapshot.localDisplayName,
+                "Local Identity" to if (readiness.identityInitialized) "Initialized (${onboardingState.peerCode})" else "Pending setup",
+                "Verified Peers" to onboardingState.verifiedPeers.size.toString(),
                 "Adaptive Scan" to "${snapshot.adaptiveScanIntervalMs / 1000L}s interval",
                 "Pending Outbox" to snapshot.pendingOutboxCount.toString(),
                 "Lifecycle" to if (readiness.isForeground) "Foreground" else "Background",

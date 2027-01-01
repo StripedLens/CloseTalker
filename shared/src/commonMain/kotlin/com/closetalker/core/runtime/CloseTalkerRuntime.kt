@@ -1,17 +1,24 @@
 package com.closetalker.core.runtime
 
+import com.closetalker.core.crypto.Ed25519
 import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.DiscoveryState
 import com.closetalker.core.discovery.PeerDiscoveryListener
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.discovery.StubPeerDiscoveryService
+import com.closetalker.core.identity.InMemoryDeviceKeyStorage
 import com.closetalker.core.identity.InMemoryIdentityStore
 import com.closetalker.core.identity.LocalIdentity
 import com.closetalker.core.identity.LocalIdentityStore
+import com.closetalker.core.identity.PeerIdentityCodec
 import com.closetalker.core.messaging.DirectChatEngine
 import com.closetalker.core.messaging.InMemoryDirectLinkBus
 import com.closetalker.core.messaging.IncomingFrameOutcome
 import com.closetalker.core.messaging.LinkBusTransportAdapter
+import com.closetalker.core.onboarding.AppDestination
+import com.closetalker.core.onboarding.OnboardingCoordinator
+import com.closetalker.core.onboarding.RadioPermissionGroup
+import com.closetalker.core.onboarding.RadioPermissionState
 import com.closetalker.core.platformName
 import com.closetalker.core.session.DefaultSingleHopSessionManager
 import com.closetalker.core.session.SessionStateMachine
@@ -274,6 +281,30 @@ object CoreContractVerifier {
         check("third_device_drops_non_local", thirdDeviceOutcome == IncomingFrameOutcome.DROPPED_NOT_FOR_LOCAL_DEVICE)
         check("third_device_never_forwards", bus.allTransmittedFrames().size == framesBeforeThirdDevice)
 
+        // 7. Cryptographic device identity, Ed25519/X25519 keypairs, peer code, and zero-network onboarding
+        val keyStorage = InMemoryDeviceKeyStorage(hardwareBackedFlag = true)
+        val keys = keyStorage.getOrCreateKeyPairs()
+        val testMessage = "closetalker-offline-verify".encodeToByteArray()
+        val signature = keyStorage.signWithEd25519(testMessage)
+        check("ed25519_sign_verify", Ed25519.verify(keys.ed25519PublicKey, testMessage, signature))
+        val peerCode = PeerIdentityCodec.derivePeerCode(keys)
+        check("peer_code_valid_format", PeerIdentityCodec.isValidPeerCodeFormat(peerCode))
+
+        val onboardingStore = InMemoryIdentityStore()
+        val coordinator = OnboardingCoordinator(
+            keyStorage = keyStorage,
+            identityStore = onboardingStore,
+            clockEpochMs = { 1_700_000_000_000L },
+        )
+        coordinator.updateDisplayNameDraft("Alex Rivera")
+        coordinator.updateRadioPermission(RadioPermissionGroup.BLUETOOTH_LE, RadioPermissionState.GRANTED)
+        val completed = coordinator.completeOnboarding()
+        check("onboarding_completes_offline", completed.destination == AppDestination.DISCOVERY)
+        val renamed = coordinator.updateDisplayName("Alex R.")
+        check(
+            "display_name_edit_preserves_public_key",
+            renamed.ed25519PublicKeyHex == completed.ed25519PublicKeyHex && renamed.peerCode == peerCode,
+        )
         return ContractVerificationReport(
             passed = failures.isEmpty(),
             checksRun = checks,

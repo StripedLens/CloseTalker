@@ -87,4 +87,31 @@ final class CoreContractTests: XCTestCase {
         let sent = alice.sendMessage(body: "Direct hello from iOS", nowEpochMs: 1_000)
         XCTAssertEqual(sent.deliveryState, .delivered)
     }
+
+    func testOfflineOnboardingPersistsAndEditsDisplayNameWithoutRotatingKeys() {
+        let suiteName = "com.closetalker.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let keyStorage = InMemoryDeviceKeyStorage(hardwareBackedFlag: true)
+        let identityStore = IosLocalIdentityStore(defaults: defaults)
+        let coordinator = OnboardingCoordinator(
+            keyStorage: keyStorage,
+            identityStore: identityStore,
+            clockEpochMs: { 1_700_000_000_000 },
+            initialBluetoothState: .notRequested,
+            initialWifiState: .notRequested
+        )
+
+        XCTAssertEqual(coordinator.currentState().destination, .onboarding)
+        _ = coordinator.updateDisplayNameDraft(newDraft: "Alex Rivera")
+        let completed = coordinator.completeOnboarding()
+        XCTAssertEqual(completed.destination, .discovery)
+        XCTAssertTrue(PeerIdentityCodec.shared.isValidPeerCodeFormat(code: completed.peerCode))
+
+        let renamed = coordinator.updateDisplayName(newDisplayName: "Alex R.")
+        XCTAssertEqual(renamed.identity?.displayName, "Alex R.")
+        XCTAssertEqual(renamed.ed25519PublicKeyHex, completed.ed25519PublicKeyHex)
+        XCTAssertEqual(renamed.peerCode, completed.peerCode)
+    }
 }

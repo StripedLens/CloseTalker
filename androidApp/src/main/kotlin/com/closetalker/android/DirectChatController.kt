@@ -3,7 +3,6 @@ package com.closetalker.android
 import android.content.Context
 import android.os.Build
 import com.closetalker.core.discovery.DiscoveredPeer
-import com.closetalker.core.identity.LocalIdentity
 import com.closetalker.core.messaging.DirectChatEngine
 import com.closetalker.core.messaging.DirectChatUiSnapshot
 import com.closetalker.core.runtime.CloseTalkerRuntime
@@ -63,23 +62,18 @@ class DirectChatController(
     }
 
     companion object {
-        fun createDefault(context: Context): DirectChatController {
-            val runtime = RadioLifecycleObserver.createDefaultRuntime(context)
-            val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Handset"
-            val deviceId = "android-${Build.BOARD ?: "local"}-${Build.DEVICE ?: "device"}"
-                .lowercase()
-                .replace(Regex("[^a-z0-9-]"), "-")
-
-            if (!runtime.identityStore.hasIdentity()) {
-                runtime.identityStore.saveIdentity(
-                    LocalIdentity(
-                        deviceId = deviceId,
-                        displayName = deviceName,
-                        publicKeyFingerprint = "LOCAL-OFFLINE-$deviceId",
-                        createdAtEpochMs = System.currentTimeMillis(),
-                    ),
-                )
-            }
+        fun createDefault(
+            context: Context,
+            runtime: CloseTalkerRuntime = RadioLifecycleObserver.createDefaultRuntime(context),
+        ): DirectChatController {
+            val storedIdentity = runtime.identityStore.getIdentity()
+            val deviceName = storedIdentity?.displayName
+                ?: Build.MODEL?.takeIf { it.isNotBlank() }
+                ?: "Android Handset"
+            val deviceId = storedIdentity?.deviceId
+                ?: "android-${Build.BOARD ?: "local"}-${Build.DEVICE ?: "device"}"
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9-]"), "-")
 
             val storage: ChatStorage = SqliteChatStorage(AndroidSqliteDriver(context))
             val engine = DirectChatEngine(
