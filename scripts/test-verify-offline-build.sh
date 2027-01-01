@@ -34,9 +34,21 @@ setup_fixture() {
   local name="$1"
   local mode="${2:-signed}"
   local fixture="$TMP_ROOT/$name"
-  mkdir -p "$fixture/scripts" "$fixture/sdk/build-tools/35.0.0" "$fixture/androidApp/build/outputs/apk/debug" "$fixture/androidApp/build/outputs/apk/release"
+  mkdir -p "$fixture/scripts" "$fixture/gradle/wrapper" "$fixture/sdk/build-tools/35.0.0" "$fixture/androidApp/build/outputs/apk/debug" "$fixture/androidApp/build/outputs/apk/release"
   cp "$SOURCE_SCRIPT" "$fixture/scripts/verify-offline-build.sh"
   chmod +x "$fixture/scripts/verify-offline-build.sh"
+
+  cat > "$fixture/gradle/wrapper/gradle-wrapper.properties" <<'EOF'
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.8-bin.zip
+distributionSha256Sum=a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612
+EOF
+
+  cat > "$fixture/gradle/verification-metadata.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification"/>
+EOF
 
   cat > "$fixture/gradlew" <<EOF
 #!/usr/bin/env bash
@@ -173,5 +185,24 @@ if env -i PATH="/usr/bin:/bin" ANDROID_HOME="$f/sdk" "$f/scripts/verify-offline-
 fi
 grep -q "ERROR: Forbidden permission android.permission.INTERNET" "$f/out.log" || fail "expected forbidden permission error"
 pass "android.permission.INTERNET fails closed"
+
+# 9. Missing distributionSha256Sum fails closed before invoking Gradle
+f="$(setup_fixture missing-wrapper-sha256 signed)"
+grep -v '^distributionSha256Sum=' "$f/gradle/wrapper/gradle-wrapper.properties" > "$f/gradle/wrapper/gradle-wrapper.properties.tmp"
+mv "$f/gradle/wrapper/gradle-wrapper.properties.tmp" "$f/gradle/wrapper/gradle-wrapper.properties"
+if env -i PATH="/usr/bin:/bin" ANDROID_HOME="$f/sdk" "$f/scripts/verify-offline-build.sh" >"$f/out.log" 2>&1; then
+  fail "expected failure when distributionSha256Sum is missing"
+fi
+grep -q "ERROR: Missing valid distributionSha256Sum" "$f/out.log" || fail "expected missing distributionSha256Sum error"
+pass "missing distributionSha256Sum fails closed"
+
+# 10. Missing verification-metadata.xml fails closed before invoking Gradle
+f="$(setup_fixture missing-verification-metadata signed)"
+rm -f "$f/gradle/verification-metadata.xml"
+if env -i PATH="/usr/bin:/bin" ANDROID_HOME="$f/sdk" "$f/scripts/verify-offline-build.sh" >"$f/out.log" 2>&1; then
+  fail "expected failure when gradle/verification-metadata.xml is missing"
+fi
+grep -q "ERROR: Missing or empty Gradle dependency verification metadata" "$f/out.log" || fail "expected missing verification-metadata.xml error"
+pass "missing verification-metadata.xml fails closed"
 
 echo "OK: All $PASS_COUNT verify-offline-build.sh tests passed."

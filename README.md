@@ -56,6 +56,28 @@ export GRADLE_USER_HOME="$PWD/.gradle-offline-cache"
 ./gradlew :shared:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:assembleRelease
 ```
 
+### Refreshing Gradle Dependency Verification Checksums
+
+CloseTalker pins the Gradle wrapper digest in `gradle/wrapper/gradle-wrapper.properties` (`distributionSha256Sum`) and verifies SHA-256 checksums for all plugins, libraries, and transitive dependencies against `gradle/verification-metadata.xml`.
+
+When intentionally upgrading dependencies (for example, when updating `gradle/libs.versions.toml` or reviewing a Dependabot pull request), regenerate the checksum metadata while online, inspect the diff in `gradle/verification-metadata.xml`, and commit only verified updates:
+
+```bash
+./gradlew --write-verification-metadata sha256 \
+  :shared:testDebugUnitTest \
+  :androidApp:testDebugUnitTest \
+  :androidApp:assembleDebug \
+  :androidApp:assembleRelease
+```
+
+On macOS, include the Kotlin/Native iOS XCFramework tasks when refreshing checksums:
+
+```bash
+./gradlew --write-verification-metadata sha256 \
+  :shared:assembleSharedDebugXCFramework \
+  :shared:assembleSharedReleaseXCFramework
+```
+
 ---
 
 ## 2. Offline Android Build, Signing & Checksum Verification

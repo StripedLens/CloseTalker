@@ -7,6 +7,20 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+WRAPPER_PROPS="$ROOT_DIR/gradle/wrapper/gradle-wrapper.properties"
+VERIFICATION_METADATA="$ROOT_DIR/gradle/verification-metadata.xml"
+
+echo "==> Verifying Gradle supply-chain configuration..."
+if [ ! -f "$WRAPPER_PROPS" ] || ! grep -Eq '^distributionSha256Sum=[0-9a-fA-F]{64}[[:space:]]*$' "$WRAPPER_PROPS"; then
+  echo "ERROR: Missing valid distributionSha256Sum in $WRAPPER_PROPS." >&2
+  exit 1
+fi
+
+if [ ! -s "$VERIFICATION_METADATA" ]; then
+  echo "ERROR: Missing or empty Gradle dependency verification metadata at $VERIFICATION_METADATA." >&2
+  exit 1
+fi
+
 is_truthy() {
   local val
   val="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
