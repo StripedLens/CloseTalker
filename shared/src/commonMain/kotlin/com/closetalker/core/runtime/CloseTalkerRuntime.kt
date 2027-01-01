@@ -25,9 +25,12 @@ import com.closetalker.core.session.SessionStateMachine
 import com.closetalker.core.session.SessionStatus
 import com.closetalker.core.session.SingleHopSession
 import com.closetalker.core.storage.DeliveryState
+import com.closetalker.core.transport.LinkHealthSnapshot
+import com.closetalker.core.transport.RadioDriver
 import com.closetalker.core.transport.RadioTransportAdapter
 import com.closetalker.core.transport.StubRadioTransportAdapter
 import com.closetalker.core.transport.TransportCapability
+import com.closetalker.core.transport.TransportCoordinator
 import com.closetalker.core.transport.TransportFrame
 import com.closetalker.core.transport.TransportStatus
 
@@ -44,6 +47,7 @@ data class RuntimeReadiness(
     val isForeground: Boolean,
     val registeredTransports: List<TransportCapability>,
     val summaryStatus: String,
+    val linkHealthSnapshots: List<LinkHealthSnapshot> = emptyList(),
 )
 
 /**
@@ -54,13 +58,25 @@ class CloseTalkerRuntime(
     val identityStore: LocalIdentityStore = InMemoryIdentityStore(),
     val sessionManager: SessionStateMachine = DefaultSingleHopSessionManager(),
     transports: List<RadioTransportAdapter> = emptyList(),
+    val transportCoordinator: TransportCoordinator? = null,
 ) {
     private val transportAdapters = transports.toMutableList()
     private var foreground: Boolean = false
 
+    init {
+        transportCoordinator?.registeredDrivers()?.forEach { driver ->
+            if (transportAdapters.none { it.medium == driver.medium }) {
+                transportAdapters.add(driver)
+            }
+        }
+    }
+
     fun registerTransport(adapter: RadioTransportAdapter) {
         if (transportAdapters.none { it.medium == adapter.medium }) {
             transportAdapters.add(adapter)
+        }
+        if (adapter is RadioDriver) {
+            transportCoordinator?.registerDriver(adapter)
         }
     }
 
@@ -68,28 +84,39 @@ class CloseTalkerRuntime(
 
     fun onForeground() {
         foreground = true
-        transportAdapters.forEach { adapter ->
-            if (adapter.capability().isReady) {
-                adapter.start()
+        if (transportCoordinator != null) {
+            transportCoordinator.startDiscovery()
+        } else {
+            transportAdapters.forEach { adapter ->
+                val isHighPower = (adapter as? RadioDriver)?.isHighPower == true
+                if (!isHighPower && adapter.capability().isReady) {
+                    adapter.start()
+                }
             }
         }
     }
 
     fun onBackground() {
         foreground = false
-        transportAdapters.forEach { adapter ->
-            if (adapter.status == TransportStatus.ACTIVE) {
-                adapter.stop()
+        if (transportCoordinator != null) {
+            transportCoordinator.pauseAll()
+        } else {
+            transportAdapters.forEach { adapter ->
+                if (adapter.status == TransportStatus.ACTIVE) {
+                    adapter.stop()
+                }
             }
         }
     }
 
     fun readiness(): RuntimeReadiness {
         val capabilities = transportAdapters.map { it.capability() }
+        val healthSnapshots = transportCoordinator?.allLinkHealth().orEmpty()
         val identityReady = identityStore.hasIdentity()
         val summary = when {
             !identityReady -> "Offline runtime ready (local identity pending)"
             capabilities.isEmpty() -> "Offline runtime ready (no radio adapters registered)"
+            healthSnapshots.any { it.connectionState.isConnected } -> "Offline direct link active"
             capabilities.any { it.isReady } -> "Offline runtime ready (local radios available)"
             else -> "Offline runtime ready (awaiting radio permissions)"
         }
@@ -103,6 +130,7 @@ class CloseTalkerRuntime(
             isForeground = foreground,
             registeredTransports = capabilities,
             summaryStatus = summary,
+            linkHealthSnapshots = healthSnapshots,
         )
     }
 }

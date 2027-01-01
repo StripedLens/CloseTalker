@@ -70,6 +70,7 @@ import com.closetalker.core.runtime.RuntimeReadiness
 import com.closetalker.core.storage.DeliveryState
 import com.closetalker.core.storage.DirectMessage
 import com.closetalker.core.storage.MessageDirection
+import com.closetalker.core.transport.LinkHealthSnapshot
 import com.closetalker.core.transport.TransportCapability
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1070,7 +1071,7 @@ private fun OfflineSettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Radio Transport Adapters",
+                    text = "Automatic Radio Transports",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = CloseTalkerColors.OnSurface,
@@ -1080,6 +1081,59 @@ private fun OfflineSettingsScreen(
                 }
             }
         }
+
+        if (readiness.linkHealthSnapshots.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = CloseTalkerColors.SurfaceContainerLowest,
+                border = BorderStroke(1.dp, CloseTalkerColors.OutlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Direct Link Health",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CloseTalkerColors.OnSurface,
+                    )
+                    readiness.linkHealthSnapshots.forEach { linkSnapshot ->
+                        LinkHealthRow(linkSnapshot)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkHealthRow(snapshot: LinkHealthSnapshot) {
+    val signalText = snapshot.rssiDbm?.let { "$it dBm" } ?: "N/A"
+    val phyText = snapshot.blePhyMode?.name ?: "N/A"
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = snapshot.peerId,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = CloseTalkerColors.OnSurface,
+            )
+            Text(
+                text = "${snapshot.activeMedium.name} (${snapshot.connectionState.name})",
+                style = MaterialTheme.typography.bodySmall,
+                color = CloseTalkerColors.OnSurfaceVariant,
+            )
+        }
+        Text(
+            text = "Signal: $signalText • BLE PHY: $phyText • Fallbacks: ${snapshot.fallbackCount}",
+            style = MaterialTheme.typography.bodySmall,
+            color = CloseTalkerColors.OnSurfaceVariant,
+        )
     }
 }
 
