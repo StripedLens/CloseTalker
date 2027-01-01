@@ -1,5 +1,6 @@
 package com.closetalker.core.transport
 
+import com.closetalker.core.CoreLimits
 import com.closetalker.core.discovery.RadioMedium
 
 /**
@@ -29,7 +30,7 @@ object CloseTalkerProtocol {
     const val DEFAULT_DIRECT_SOCKET_PORT: Int = 41235
 
     /** Maximum allowed single-frame payload size (64 KiB) to bound memory usage. */
-    const val MAX_FRAME_PAYLOAD_BYTES: Int = 65_536
+    const val MAX_FRAME_PAYLOAD_BYTES: Int = CoreLimits.MAX_PAYLOAD_BYTES
 }
 
 /**

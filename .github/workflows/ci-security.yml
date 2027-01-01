@@ -33,10 +33,14 @@ jobs:
       - name: Run unit tests and assemble Android APKs
         run: |
           ./gradlew \
+            -PallowUnsignedRelease=true \
             :shared:testDebugUnitTest \
             :androidApp:testDebugUnitTest \
             :androidApp:assembleDebug \
             :androidApp:assembleRelease
+
+      - name: Run offline build verification script tests
+        run: ./scripts/test-verify-offline-build.sh
 
       - name: Verify built APKs omit android.permission.INTERNET
         run: |

@@ -1,5 +1,7 @@
 package com.closetalker.core.discovery
 
+import com.closetalker.core.CoreLimits
+
 /**
  * Native short-range radio mediums supported by CloseTalker.
  * Internet and cellular cloud relays are intentionally excluded.
@@ -23,8 +25,16 @@ data class DiscoveredPeer(
     val isDirectNeighbor: Boolean = true,
 ) {
     init {
-        require(peerId.isNotBlank()) { "peerId must not be blank" }
-        require(displayName.isNotBlank()) { "displayName must not be blank" }
+        CoreLimits.requireValidIdentifier(peerId, "peerId")
+        CoreLimits.requireValidDisplayName(displayName, "displayName")
+        if (signalStrengthDbm != null) {
+            require(signalStrengthDbm in CoreLimits.MIN_RSSI_DBM..CoreLimits.MAX_RSSI_DBM) {
+                "signalStrengthDbm ($signalStrengthDbm) must be within ${CoreLimits.MIN_RSSI_DBM}..${CoreLimits.MAX_RSSI_DBM} dBm"
+            }
+        }
+        require(lastSeenEpochMs >= 0L) {
+            "lastSeenEpochMs ($lastSeenEpochMs) must be non-negative"
+        }
         require(isDirectNeighbor) {
             "CloseTalker strictly supports direct single-hop neighbors only; relayed peers are disallowed."
         }
@@ -59,8 +69,17 @@ interface PeerDiscoveryService {
 /**
  * Foundation stub implementation of [PeerDiscoveryService] that operates completely offline
  * without touching radio hardware until platform transport implementations are integrated.
+ * Enforces a bounded peer table with LRU eviction so discovery memory cannot grow unbounded.
  */
-class StubPeerDiscoveryService : PeerDiscoveryService {
+class StubPeerDiscoveryService(
+    val maxPeers: Int = CoreLimits.MAX_DISCOVERED_PEERS,
+) : PeerDiscoveryService {
+    constructor() : this(CoreLimits.MAX_DISCOVERED_PEERS)
+
+    init {
+        require(maxPeers > 0) { "maxPeers must be positive" }
+    }
+
     private var currentState: DiscoveryState = DiscoveryState.IDLE
     private var listener: PeerDiscoveryListener? = null
     private val peers = linkedMapOf<String, DiscoveredPeer>()
@@ -86,6 +105,16 @@ class StubPeerDiscoveryService : PeerDiscoveryService {
 
     fun simulatePeerFound(peer: DiscoveredPeer) {
         if (currentState != DiscoveryState.ACTIVE) return
+        if (peers.containsKey(peer.peerId)) {
+            // Refresh recency by moving the entry to the tail of the LinkedHashMap.
+            peers.remove(peer.peerId)
+        } else {
+            while (peers.size >= maxPeers) {
+                val lruPeerId = peers.keys.first()
+                peers.remove(lruPeerId)
+                listener?.onPeerLost(lruPeerId)
+            }
+        }
         peers[peer.peerId] = peer
         listener?.onPeerDiscovered(peer)
     }

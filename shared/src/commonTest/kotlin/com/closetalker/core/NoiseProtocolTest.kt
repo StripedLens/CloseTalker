@@ -444,7 +444,9 @@ class NoiseProtocolTest {
         val sent1 = alice.sendMessage(secretText, 10_000L)
         assertEquals(DeliveryState.DELIVERED, sent1.deliveryState)
         assertTrue(
-            bus.allTransmittedFrames().none { it.payloadAsUtf8().contains(secretText) },
+            bus.allTransmittedFrames().none {
+                it.payload.decodeToString(throwOnInvalidSequence = false).contains(secretText)
+            },
             "Wire frames must never contain plaintext message bodies",
         )
 
