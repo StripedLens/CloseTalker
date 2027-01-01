@@ -1,0 +1,13 @@
+title = "CloseTalker Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow SharedPreferences key name constant in AndroidLocalIdentityStore.kt (not a secret)"
+paths = [
+    '''^shared/src/androidMain/kotlin/com/closetalker/core/identity/AndroidLocalIdentityStore\.kt$''',
+]
+regexes = [
+    '''"ed25519_pub_hex"''',
+]
