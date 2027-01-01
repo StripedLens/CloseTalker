@@ -1,6 +1,12 @@
 package com.closetalker.core.runtime
 
 import com.closetalker.core.crypto.Ed25519
+import com.closetalker.core.crypto.InMemoryNoiseKeyStorage
+import com.closetalker.core.crypto.NoiseHandshakeState
+import com.closetalker.core.crypto.NoisePattern
+import com.closetalker.core.crypto.NoiseReplayException
+import com.closetalker.core.crypto.NoiseTransportSession
+import com.closetalker.core.crypto.PlatformCrypto
 import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.DiscoveryState
 import com.closetalker.core.discovery.PeerDiscoveryListener
@@ -305,6 +311,80 @@ object CoreContractVerifier {
             "display_name_edit_preserves_public_key",
             renamed.ed25519PublicKeyHex == completed.ed25519PublicKeyHex && renamed.peerCode == peerCode,
         )
+
+        // 8. Noise Protocol E2EE over OS-native P-256 + AES-256-GCM + SHA-256
+        val aliceNoiseKeys = InMemoryNoiseKeyStorage()
+        val bobNoiseKeys = InMemoryNoiseKeyStorage()
+        val aliceStaticPub = aliceNoiseKeys.getOrCreateStaticPublicKey()
+        val bobStaticPub = bobNoiseKeys.getOrCreateStaticPublicKey()
+        check("p256_public_key_valid", PlatformCrypto.validateP256PublicKey(aliceStaticPub) && PlatformCrypto.validateP256PublicKey(bobStaticPub))
+
+        // Noise_XX first-contact handshake
+        val xxInit = NoiseHandshakeState(NoisePattern.XX, isInitiator = true, localStaticKeys = aliceNoiseKeys)
+        val xxResp = NoiseHandshakeState(NoisePattern.XX, isInitiator = false, localStaticKeys = bobNoiseKeys)
+        val xxM1 = xxInit.writeMessage()
+        xxResp.readMessage(xxM1.bytes)
+        val xxM2 = xxResp.writeMessage()
+        xxInit.readMessage(xxM2.bytes)
+        val xxM3 = xxInit.writeMessage()
+        val xxRespDone = xxResp.readMessage(xxM3.bytes)
+        val xxAliceSession = xxM3.transportSession
+        val xxBobSession = xxRespDone.transportSession
+        check(
+            "noise_xx_handshake_complete",
+            xxAliceSession != null && xxBobSession != null &&
+                xxAliceSession.sessionId == xxBobSession.sessionId &&
+                xxAliceSession.handshakeHashHex == xxBobSession.handshakeHashHex,
+        )
+        if (xxAliceSession != null && xxBobSession != null) {
+            val encFrame = xxAliceSession.encryptFrame("alice", "bob", "secret-e2ee-msg".encodeToByteArray())
+            check("noise_wire_not_plaintext", !encFrame.payloadAsUtf8().contains("secret-e2ee-msg"))
+            val decBytes = xxBobSession.decryptFrame(encFrame)
+            check("noise_transport_roundtrip", decBytes.decodeToString() == "secret-e2ee-msg")
+
+            val replayRejected = runCatching { xxBobSession.decryptFrame(encFrame) }
+                .exceptionOrNull() is NoiseReplayException
+            check("noise_replay_rejected", replayRejected)
+
+            val tamperedFrame = encFrame.copy(payload = encFrame.payload.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x01).toByte() })
+            check("noise_tamper_rejected", runCatching { xxBobSession.decryptFrame(tamperedFrame) }.isFailure)
+            xxAliceSession.close()
+            xxBobSession.close()
+        }
+
+        // Noise_IK reconnection handshake using pinned peer static key
+        val ikInit = NoiseHandshakeState(
+            pattern = NoisePattern.IK,
+            isInitiator = true,
+            localStaticKeys = aliceNoiseKeys,
+            remoteStaticPublicKey = bobStaticPub,
+        )
+        val ikResp = NoiseHandshakeState(
+            pattern = NoisePattern.IK,
+            isInitiator = false,
+            localStaticKeys = bobNoiseKeys,
+        )
+        val ikM1 = ikInit.writeMessage()
+        ikResp.readMessage(ikM1.bytes)
+        val ikM2 = ikResp.writeMessage()
+        val ikInitDone = ikInit.readMessage(ikM2.bytes)
+        val ikAliceSession = ikInitDone.transportSession
+        val ikBobSession = ikM2.transportSession
+        check(
+            "noise_ik_handshake_complete",
+            ikAliceSession != null && ikBobSession != null &&
+                ikAliceSession.sessionId == ikBobSession.sessionId &&
+                ikAliceSession.sessionId == NoiseTransportSession.deriveSessionId(ikAliceSession.getHandshakeHash()),
+        )
+        ikAliceSession?.close()
+        ikBobSession?.close()
+
+        // Confirm DirectChatEngine wire frames never leak plaintext message bodies
+        val wireContainsPlaintext = bus.allTransmittedFrames().any { f ->
+            f.payloadAsUtf8().contains("Single-hop ping")
+        }
+        check("direct_chat_wire_encrypted", !wireContainsPlaintext)
+
         return ContractVerificationReport(
             passed = failures.isEmpty(),
             checksRun = checks,
