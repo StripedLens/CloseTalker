@@ -63,6 +63,16 @@ object ChatDatabaseSchema {
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_messages_thread_ts ON messages(thread_id, timestamp_epoch_ms)",
         "CREATE INDEX IF NOT EXISTS idx_messages_outbox ON messages(direction, delivery_state, next_retry_at_epoch_ms)",
+        """
+        CREATE TABLE IF NOT EXISTS peer_trust (
+            peer_id TEXT PRIMARY KEY NOT NULL,
+            static_p256_pub_hex TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            verified INTEGER NOT NULL DEFAULT 0,
+            first_seen_epoch_ms INTEGER NOT NULL,
+            last_verified_epoch_ms INTEGER NOT NULL
+        )
+        """.trimIndent(),
     )
 }
 

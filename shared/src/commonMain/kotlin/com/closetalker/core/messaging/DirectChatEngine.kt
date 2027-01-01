@@ -1,11 +1,24 @@
 package com.closetalker.core.messaging
 
+import com.closetalker.core.crypto.InMemoryNoiseKeyStorage
+import com.closetalker.core.crypto.NoiseAuthenticationException
+import com.closetalker.core.crypto.NoiseCryptoException
+import com.closetalker.core.crypto.NoiseHandshakeState
+import com.closetalker.core.crypto.NoiseIdentityKeyStorage
+import com.closetalker.core.crypto.NoisePattern
+import com.closetalker.core.crypto.NoiseReplayException
+import com.closetalker.core.crypto.NoiseTransportSession
+import com.closetalker.core.crypto.NoiseWireCodec
 import com.closetalker.core.discovery.AdaptiveScanPolicy
 import com.closetalker.core.discovery.AdaptiveScanScheduler
 import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.NearbyPeerTracker
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.discovery.TrackedPeer
+import com.closetalker.core.identity.InMemoryPeerTrustStore
+import com.closetalker.core.identity.PeerTrustStore
+import com.closetalker.core.session.DefaultSingleHopSessionManager
+import com.closetalker.core.session.SingleHopSession
 import com.closetalker.core.storage.ChatStorage
 import com.closetalker.core.storage.ChatThread
 import com.closetalker.core.storage.DeliveryState
@@ -42,11 +55,14 @@ data class OutboxRetryPolicy(
  * Outcome of processing an incoming [TransportFrame] on a device.
  */
 enum class IncomingFrameOutcome {
+    HANDSHAKE_IN_PROGRESS,
+    HANDSHAKE_COMPLETED,
     MESSAGE_ACCEPTED_AND_ACKED,
     DUPLICATE_MESSAGE_ACKED,
     ACK_APPLIED,
     DROPPED_NOT_FOR_LOCAL_DEVICE,
     DROPPED_INVALID_FRAME,
+    DROPPED_REPLAY_FRAME,
 }
 
 /**
@@ -80,8 +96,10 @@ data class DirectChatUiSnapshot(
 }
 
 /**
- * Coordinates single-hop peer selection, framed direct messaging, explicit delivery ACKs,
- * local SQLite persistence, and capped outbox retries with zero network calls.
+ * Coordinates single-hop peer selection, Noise Protocol end-to-end encrypted direct messaging
+ * (`Noise_XX_P256_AESGCM_SHA256` on first contact, `Noise_IK_P256_AESGCM_SHA256` on reconnection
+ * using pinned peer static keys), explicit encrypted delivery ACKs, local SQLite persistence,
+ * and capped outbox retries with zero network calls and zero plaintext fallback.
  */
 class DirectChatEngine(
     val localDeviceId: String,
@@ -91,19 +109,67 @@ class DirectChatEngine(
     private val transports: List<RadioTransportAdapter> = emptyList(),
     private val retryPolicy: OutboxRetryPolicy = OutboxRetryPolicy(),
     private val scanScheduler: AdaptiveScanScheduler = AdaptiveScanScheduler(AdaptiveScanPolicy()),
+    val noiseKeyStorage: NoiseIdentityKeyStorage = InMemoryNoiseKeyStorage(),
+    val peerTrustStore: PeerTrustStore = InMemoryPeerTrustStore(),
+    val sessionManager: DefaultSingleHopSessionManager = DefaultSingleHopSessionManager(),
+    private val rekeyInterval: Long = NoiseTransportSession.DEFAULT_REKEY_INTERVAL,
 ) {
+    /**
+     * Secondary constructor preserving 7-argument call compatibility for Swift/iOS tests.
+     */
+    constructor(
+        localDeviceId: String,
+        localDisplayName: String,
+        storage: ChatStorage,
+        peerTracker: NearbyPeerTracker,
+        transports: List<RadioTransportAdapter>,
+        retryPolicy: OutboxRetryPolicy,
+        scanScheduler: AdaptiveScanScheduler,
+    ) : this(
+        localDeviceId = localDeviceId,
+        localDisplayName = localDisplayName,
+        storage = storage,
+        peerTracker = peerTracker,
+        transports = transports,
+        retryPolicy = retryPolicy,
+        scanScheduler = scanScheduler,
+        noiseKeyStorage = InMemoryNoiseKeyStorage(),
+        peerTrustStore = InMemoryPeerTrustStore(),
+        sessionManager = DefaultSingleHopSessionManager(),
+        rekeyInterval = NoiseTransportSession.DEFAULT_REKEY_INTERVAL,
+    )
+
+    private data class PendingHandshake(
+        val pendingSessionId: String,
+        val state: NoiseHandshakeState,
+        val medium: RadioMedium,
+    )
+
     private var selectedPeerId: String? = null
     private var messageSequence: Long = 0L
     private var foreground: Boolean = true
     private var droppedNonLocalCount: Int = 0
+    private val pendingHandshakes = linkedMapOf<String, PendingHandshake>()
+    private val activeNoiseSessions = linkedMapOf<String, NoiseTransportSession>()
+    private val activeSessionRecords = linkedMapOf<String, SingleHopSession>()
 
     init {
         require(localDeviceId.isNotBlank()) { "localDeviceId must not be blank" }
         require(localDisplayName.isNotBlank()) { "localDisplayName must not be blank" }
+        // Ensure the local static P-256 identity keypair is ready in platform secure storage.
+        noiseKeyStorage.getOrCreateStaticPublicKey()
     }
 
     val droppedNonLocalPackets: Int
         get() = droppedNonLocalCount
+
+    fun localStaticP256PublicKey(): ByteArray = noiseKeyStorage.getOrCreateStaticPublicKey()
+
+    fun activeNoiseSessionFor(peerId: String): NoiseTransportSession? =
+        activeNoiseSessions[peerId]?.takeIf { !it.isClosed() }
+
+    fun activeSingleHopSessionFor(peerId: String): SingleHopSession? =
+        activeSessionRecords[peerId]
 
     fun setForeground(isForeground: Boolean) {
         foreground = isForeground
@@ -132,6 +198,9 @@ class DirectChatEngine(
      * Explicitly selects a recipient peer before opening or sending to a direct chat thread.
      * Supports selecting either a currently reachable nearby peer or a previously stored peer
      * (for resuming local conversation history when out of range).
+     *
+     * When the peer is reachable and no Noise session is active yet, proactively initiates a
+     * single-hop Noise handshake (`Noise_IK` if pinned in [peerTrustStore], else `Noise_XX`).
      */
     fun selectPeer(peerId: String): Boolean {
         val tracked = peerTracker.getPeer(peerId)
@@ -144,6 +213,9 @@ class DirectChatEngine(
         if (thread != null && thread.unreadCount > 0) {
             storage.upsertThread(thread.copy(unreadCount = 0))
         }
+        if (tracked != null && tracked.isReachable && activeNoiseSessionFor(peerId) == null) {
+            initiateNoiseHandshake(peerId, tracked.medium)
+        }
         return true
     }
 
@@ -154,7 +226,83 @@ class DirectChatEngine(
     fun selectedPeerId(): String? = selectedPeerId
 
     /**
-     * Sends a framed single-hop direct message to the explicitly selected recipient.
+     * Explicitly initiates a Noise handshake (`Noise_IK` if [peerId] has a pinned P-256 public key
+     * in [peerTrustStore], otherwise `Noise_XX`) over the direct single-hop link.
+     */
+    fun initiateNoiseHandshake(
+        peerId: String,
+        preferredMedium: RadioMedium? = null,
+    ): Boolean {
+        if (peerId == localDeviceId) return false
+        if (activeNoiseSessionFor(peerId) != null) return true
+        if (pendingHandshakes.containsKey(peerId)) return false
+
+        val tracked = peerTracker.getPeer(peerId)
+        val medium = preferredMedium ?: tracked?.medium ?: storage.getPeer(peerId)?.lastMedium ?: RadioMedium.BLUETOOTH_LE
+        val adapter = selectTransport(medium) ?: return false
+
+        val pinnedKey = peerTrustStore.getPinnedPublicKey(peerId)
+        val pattern = if (pinnedKey != null) NoisePattern.IK else NoisePattern.XX
+        val handshake = NoiseHandshakeState(
+            pattern = pattern,
+            isInitiator = true,
+            localStaticKeys = noiseKeyStorage,
+            prologue = NoiseHandshakeState.DEFAULT_SINGLE_HOP_PROLOGUE,
+            remoteStaticPublicKey = pinnedKey,
+            rekeyInterval = rekeyInterval,
+        )
+
+        val peerDescriptor = DiscoveredPeer(
+            peerId = peerId,
+            displayName = tracked?.displayName ?: storage.getPeer(peerId)?.displayName ?: peerId,
+            medium = medium,
+            signalStrengthDbm = tracked?.rawSignalDbm,
+            lastSeenEpochMs = tracked?.lastSeenEpochMs ?: 0L,
+            isDirectNeighbor = true,
+        )
+        val pendingSession = sessionManager.openSession(localDeviceId, peerDescriptor)
+        val pending = PendingHandshake(
+            pendingSessionId = pendingSession.sessionId,
+            state = handshake,
+            medium = medium,
+        )
+        pendingHandshakes[peerId] = pending
+
+        val msg1 = handshake.writeMessage()
+        val frame = TransportFrame(
+            sessionId = pendingSession.sessionId,
+            senderId = localDeviceId,
+            recipientId = peerId,
+            payload = NoiseWireCodec.encodeHandshakeMessage(pattern, messageIndex = 0, handshakeBytes = msg1.bytes),
+            maxHops = 1,
+        )
+        return adapter.sendFrame(frame)
+    }
+
+    /**
+     * Closes and zeroizes the active Noise session and any in-flight handshake with [peerId].
+     */
+    fun closePeerSession(peerId: String) {
+        pendingHandshakes.remove(peerId)?.let { pending ->
+            pending.state.zeroize()
+            runCatching { sessionManager.closeSession(pending.pendingSessionId) }
+        }
+        activeNoiseSessions.remove(peerId)?.close()
+        activeSessionRecords.remove(peerId)?.let { rec ->
+            runCatching { sessionManager.closeSession(rec.sessionId) }
+        }
+    }
+
+    /**
+     * Closes and zeroizes all active Noise sessions and pending handshakes.
+     */
+    fun closeAllSessions() {
+        val peerIds = (pendingHandshakes.keys + activeNoiseSessions.keys).toList()
+        peerIds.forEach { closePeerSession(it) }
+    }
+
+    /**
+     * Sends a Noise-encrypted single-hop direct message to the explicitly selected recipient.
      * Rejects blank text or calls made without an explicit recipient selection.
      */
     fun sendMessage(body: String, nowEpochMs: Long): DirectMessage {
@@ -234,7 +382,6 @@ class DirectChatEngine(
             }
 
             if (!peerReachable) {
-                // Count the missed window against the retry cap so we never loop indefinitely.
                 val nextAttempts = message.attemptCount + 1
                 if (nextAttempts >= message.maxRetries) {
                     storage.updateMessageDelivery(
@@ -292,8 +439,11 @@ class DirectChatEngine(
     /**
      * Handles an incoming single-hop [TransportFrame] from a native radio transport.
      *
-     * Guardrail: If [frame.recipientId] != [localDeviceId], the packet is dropped immediately
-     * and NEVER forwarded to any other device.
+     * Guardrails:
+     * - Rejects non-single-hop frames (`maxHops != 1`).
+     * - If `frame.recipientId != localDeviceId`, drops immediately and NEVER relays.
+     * - Only Noise handshake (`0x01`/`0x02`) and Noise authenticated transport (`0x03`) frames
+     *   are accepted; plaintext or unauthenticated frames are rejected immediately.
      */
     fun onIncomingFrame(
         frame: TransportFrame,
@@ -305,12 +455,38 @@ class DirectChatEngine(
             return IncomingFrameOutcome.DROPPED_INVALID_FRAME
         }
         if (frame.recipientId != localDeviceId) {
-            // Strict single-hop guardrail: never relay or store-and-forward for third parties.
             droppedNonLocalCount += 1
             return IncomingFrameOutcome.DROPPED_NOT_FOR_LOCAL_DEVICE
         }
 
-        val packet = runCatching { DirectPacketCodec.decode(frame) }.getOrNull()
+        if (NoiseWireCodec.isNoiseHandshake(frame.payload)) {
+            return handleIncomingHandshakeFrame(frame, nowEpochMs, sourceMedium, senderDisplayName)
+        }
+
+        if (!NoiseWireCodec.isNoiseTransport(frame.payload)) {
+            // Strictly reject plaintext or malformed frames (no plaintext fallback).
+            return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        }
+
+        val session = activeNoiseSessionFor(frame.senderId)
+            ?: return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+
+        val plaintextPayload = try {
+            session.decryptFrame(frame)
+        } catch (_: NoiseReplayException) {
+            return IncomingFrameOutcome.DROPPED_REPLAY_FRAME
+        } catch (_: NoiseCryptoException) {
+            return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        }
+
+        val decryptedFrame = TransportFrame(
+            sessionId = frame.sessionId,
+            senderId = frame.senderId,
+            recipientId = frame.recipientId,
+            payload = plaintextPayload,
+            maxHops = 1,
+        )
+        val packet = runCatching { DirectPacketCodec.decode(decryptedFrame) }.getOrNull()
             ?: return IncomingFrameOutcome.DROPPED_INVALID_FRAME
 
         if (packet.recipientId != localDeviceId) {
@@ -372,6 +548,162 @@ class DirectChatEngine(
         )
     }
 
+    private fun handleIncomingHandshakeFrame(
+        frame: TransportFrame,
+        nowEpochMs: Long,
+        sourceMedium: RadioMedium,
+        senderDisplayName: String?,
+    ): IncomingFrameOutcome {
+        val wireMsg = runCatching { NoiseWireCodec.decodeHandshakeMessage(frame.payload) }.getOrNull()
+            ?: return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+
+        val peerId = frame.senderId
+        var pending = pendingHandshakes[peerId]
+
+        // New responder handshake upon receiving message 0
+        if (wireMsg.messageIndex == 0) {
+            if (pending != null) {
+                if (pending.state.isInitiator && localDeviceId < peerId) {
+                    // Deterministic glare tie-breaker: lexicographically smaller deviceId stays initiator.
+                    return IncomingFrameOutcome.HANDSHAKE_IN_PROGRESS
+                }
+                // Replace either a glare-losing initiator handshake or a stalled responder handshake.
+                pending.state.zeroize()
+                runCatching { sessionManager.closeSession(pending.pendingSessionId) }
+                pendingHandshakes.remove(peerId)
+            }
+
+            val tracked = peerTracker.getPeer(peerId)
+            val peerDescriptor = DiscoveredPeer(
+                peerId = peerId,
+                displayName = senderDisplayName ?: tracked?.displayName ?: storage.getPeer(peerId)?.displayName ?: peerId,
+                medium = tracked?.medium ?: sourceMedium,
+                signalStrengthDbm = tracked?.rawSignalDbm,
+                lastSeenEpochMs = nowEpochMs,
+                isDirectNeighbor = true,
+            )
+            val opened = sessionManager.openSession(localDeviceId, peerDescriptor)
+            val responderState = NoiseHandshakeState(
+                pattern = wireMsg.pattern,
+                isInitiator = false,
+                localStaticKeys = noiseKeyStorage,
+                prologue = NoiseHandshakeState.DEFAULT_SINGLE_HOP_PROLOGUE,
+                remoteStaticPublicKey = null,
+                rekeyInterval = rekeyInterval,
+            )
+            pending = PendingHandshake(
+                pendingSessionId = opened.sessionId,
+                state = responderState,
+                medium = tracked?.medium ?: sourceMedium,
+            )
+            pendingHandshakes[peerId] = pending
+        }
+
+        val currentPending = pending ?: return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        if (currentPending.state.pattern != wireMsg.pattern ||
+            currentPending.state.currentMessageIndex() != wireMsg.messageIndex
+        ) {
+            return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        }
+
+        val readResult = try {
+            currentPending.state.readMessage(wireMsg.payload)
+        } catch (_: NoiseCryptoException) {
+            currentPending.state.zeroize()
+            pendingHandshakes.remove(peerId)
+            runCatching { sessionManager.closeSession(currentPending.pendingSessionId) }
+            return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        }
+
+        if (readResult.isComplete) {
+            val transport = requireNotNull(readResult.transportSession)
+            return if (finalizePeerSession(peerId, currentPending, transport, nowEpochMs, senderDisplayName)) {
+                IncomingFrameOutcome.HANDSHAKE_COMPLETED
+            } else {
+                IncomingFrameOutcome.DROPPED_INVALID_FRAME
+            }
+        }
+
+        // Send our next handshake response message
+        val replyIndex = currentPending.state.currentMessageIndex()
+        val writeResult = try {
+            currentPending.state.writeMessage()
+        } catch (_: NoiseCryptoException) {
+            currentPending.state.zeroize()
+            pendingHandshakes.remove(peerId)
+            runCatching { sessionManager.closeSession(currentPending.pendingSessionId) }
+            return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+        }
+
+        val replySessionId = writeResult.transportSession?.sessionId ?: currentPending.pendingSessionId
+        if (writeResult.isComplete) {
+            val transport = requireNotNull(writeResult.transportSession)
+            if (!finalizePeerSession(peerId, currentPending, transport, nowEpochMs, senderDisplayName)) {
+                return IncomingFrameOutcome.DROPPED_INVALID_FRAME
+            }
+        }
+
+        val replyFrame = TransportFrame(
+            sessionId = replySessionId,
+            senderId = localDeviceId,
+            recipientId = peerId,
+            payload = NoiseWireCodec.encodeHandshakeMessage(
+                pattern = currentPending.state.pattern,
+                messageIndex = replyIndex,
+                handshakeBytes = writeResult.bytes,
+            ),
+            maxHops = 1,
+        )
+        selectTransport(currentPending.medium)?.sendFrame(replyFrame)
+
+        return if (writeResult.isComplete) {
+            IncomingFrameOutcome.HANDSHAKE_COMPLETED
+        } else {
+            IncomingFrameOutcome.HANDSHAKE_IN_PROGRESS
+        }
+    }
+
+    private fun finalizePeerSession(
+        peerId: String,
+        pending: PendingHandshake,
+        transport: NoiseTransportSession,
+        nowEpochMs: Long,
+        senderDisplayName: String?,
+    ): Boolean {
+        val remoteStaticKey = transport.getRemoteStaticPublicKey()
+        val displayName = senderDisplayName
+            ?: peerTracker.getPeer(peerId)?.displayName
+            ?: storage.getPeer(peerId)?.displayName
+            ?: peerId
+
+        // Pin or verify the peer's static P-256 public key in the local trust store.
+        try {
+            peerTrustStore.pinPeerKey(
+                peerId = peerId,
+                staticP256PublicKey = remoteStaticKey,
+                displayName = displayName,
+                verified = false,
+                nowEpochMs = nowEpochMs,
+            )
+        } catch (_: NoiseAuthenticationException) {
+            transport.close()
+            pending.state.zeroize()
+            pendingHandshakes.remove(peerId)
+            runCatching { sessionManager.closeSession(pending.pendingSessionId) }
+            return false
+        }
+
+        val connectedSession = sessionManager.completeNoiseHandshake(
+            pendingSessionId = pending.pendingSessionId,
+            handshakeHash = transport.getHandshakeHash(),
+        )
+        pendingHandshakes.remove(peerId)
+        activeNoiseSessions.remove(peerId)?.close()
+        activeNoiseSessions[peerId] = transport
+        activeSessionRecords[peerId] = connectedSession
+        return true
+    }
+
     private fun attemptSend(
         message: DirectMessage,
         medium: RadioMedium,
@@ -391,6 +723,26 @@ class DirectChatEngine(
             return
         }
 
+        // Ensure an established Noise E2EE session exists before sending any message payload.
+        var noiseSession = activeNoiseSessionFor(message.recipientId)
+        if (noiseSession == null) {
+            if (!pendingHandshakes.containsKey(message.recipientId)) {
+                initiateNoiseHandshake(message.recipientId, medium)
+            }
+            noiseSession = activeNoiseSessionFor(message.recipientId)
+        }
+
+        if (noiseSession == null) {
+            storage.updateMessageDelivery(
+                messageId = message.messageId,
+                deliveryState = DeliveryState.QUEUED,
+                attemptCount = nextAttempt,
+                nextRetryAtEpochMs = nextRetryAt,
+                lastError = "Establishing Noise E2EE session — retrying",
+            )
+            return
+        }
+
         val packet = MessagePacket(
             messageId = message.messageId,
             senderId = message.senderId,
@@ -399,9 +751,15 @@ class DirectChatEngine(
             body = message.body,
             maxHops = 1,
         )
-        val frame = DirectPacketCodec.encode(sessionId = message.threadId, packet = packet)
+        val innerFrame = DirectPacketCodec.encode(sessionId = noiseSession.sessionId, packet = packet)
+        val encryptedFrame = noiseSession.encryptFrame(
+            senderId = message.senderId,
+            recipientId = message.recipientId,
+            plaintext = innerFrame.payload,
+            maxHops = 1,
+        )
         val adapter = selectTransport(medium)
-        val transmitted = adapter?.sendFrame(frame) == true
+        val transmitted = adapter?.sendFrame(encryptedFrame) == true
 
         // Guard against synchronous ACK receipt during sendFrame (e.g., loopback/in-memory tests).
         val currentAfterSend = storage.getMessage(message.messageId)
@@ -499,17 +857,26 @@ class DirectChatEngine(
             )
         }
 
-        // Always return an explicit single-hop delivery ACK over the direct radio link.
-        val ack = DeliveryAckPacket(
-            ackedMessageId = packet.messageId,
-            senderId = localDeviceId,
-            recipientId = packet.senderId,
-            timestampEpochMs = nowEpochMs,
-            maxHops = 1,
-        )
-        val ackFrame = DirectPacketCodec.encode(sessionId = threadId, packet = ack)
-        val ackMedium = tracked?.medium ?: sourceMedium
-        selectTransport(ackMedium)?.sendFrame(ackFrame)
+        // Always return an explicit encrypted single-hop delivery ACK over the Noise session.
+        val noiseSession = activeNoiseSessionFor(packet.senderId)
+        if (noiseSession != null) {
+            val ack = DeliveryAckPacket(
+                ackedMessageId = packet.messageId,
+                senderId = localDeviceId,
+                recipientId = packet.senderId,
+                timestampEpochMs = nowEpochMs,
+                maxHops = 1,
+            )
+            val innerAck = DirectPacketCodec.encode(sessionId = noiseSession.sessionId, packet = ack)
+            val encryptedAck = noiseSession.encryptFrame(
+                senderId = localDeviceId,
+                recipientId = packet.senderId,
+                plaintext = innerAck.payload,
+                maxHops = 1,
+            )
+            val ackMedium = tracked?.medium ?: sourceMedium
+            selectTransport(ackMedium)?.sendFrame(encryptedAck)
+        }
 
         return if (isDuplicate) {
             IncomingFrameOutcome.DUPLICATE_MESSAGE_ACKED

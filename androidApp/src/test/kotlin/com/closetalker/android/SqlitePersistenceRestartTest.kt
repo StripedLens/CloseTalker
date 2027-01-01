@@ -2,6 +2,7 @@ package com.closetalker.android
 
 import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.RadioMedium
+import com.closetalker.core.identity.SqlitePeerTrustStore
 import com.closetalker.core.messaging.DirectChatEngine
 import com.closetalker.core.messaging.InMemoryDirectLinkBus
 import com.closetalker.core.messaging.LinkBusTransportAdapter
@@ -30,7 +31,9 @@ class SqlitePersistenceRestartTest {
         try {
             // --- Session 1: Discover peers, send delivered + queued + failed messages ---
             val bus = InMemoryDirectLinkBus()
-            val storage1 = SqliteChatStorage(FileBackedCliSqliteDriver(dbFile))
+            val driver1 = FileBackedCliSqliteDriver(dbFile)
+            val storage1 = SqliteChatStorage(driver1)
+            val trust1 = SqlitePeerTrustStore(driver1)
             val policy = OutboxRetryPolicy(maxRetries = 2, baseRetryDelayMs = 500L, maxRetryDelayMs = 1_000L)
             val alice1 = DirectChatEngine(
                 localDeviceId = "alice",
@@ -38,6 +41,7 @@ class SqlitePersistenceRestartTest {
                 storage = storage1,
                 transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
                 retryPolicy = policy,
+                peerTrustStore = trust1,
             )
             val maya = DirectChatEngine(
                 localDeviceId = "maya",
@@ -69,12 +73,21 @@ class SqlitePersistenceRestartTest {
             assertTrue(dbFile.exists() && dbFile.length() > 0L, "SQLite database file must exist on disk")
 
             // --- Session 2: Simulate full app restart with brand-new DirectChatEngine on same DB ---
-            val storage2 = SqliteChatStorage(FileBackedCliSqliteDriver(dbFile))
+            val driver2 = FileBackedCliSqliteDriver(dbFile)
+            val storage2 = SqliteChatStorage(driver2)
+            val trust2 = SqlitePeerTrustStore(driver2)
             val alice2 = DirectChatEngine(
                 localDeviceId = "alice",
                 localDisplayName = "Alice",
                 storage = storage2,
                 transports = emptyList(),
+                peerTrustStore = trust2,
+            )
+            val pinnedMayaKey = trust2.getPinnedPublicKey("maya")
+            assertNotNull(pinnedMayaKey, "Pinned Maya P-256 static key must persist across SQLite restart")
+            assertTrue(
+                pinnedMayaKey.contentEquals(maya.localStaticP256PublicKey()),
+                "Persisted P-256 public key must match Maya's static key",
             )
 
             val snapBeforeDiscovery = alice2.snapshot()

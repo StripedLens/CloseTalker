@@ -2,7 +2,9 @@ package com.closetalker.android
 
 import android.content.Context
 import android.os.Build
+import com.closetalker.core.crypto.AndroidKeystoreNoiseKeyStorage
 import com.closetalker.core.discovery.DiscoveredPeer
+import com.closetalker.core.identity.SqlitePeerTrustStore
 import com.closetalker.core.messaging.DirectChatEngine
 import com.closetalker.core.messaging.DirectChatUiSnapshot
 import com.closetalker.core.runtime.CloseTalkerRuntime
@@ -58,6 +60,7 @@ class DirectChatController(
     }
 
     fun close() {
+        engine.closeAllSessions()
         engine.storage.close()
     }
 
@@ -75,12 +78,17 @@ class DirectChatController(
                     .lowercase()
                     .replace(Regex("[^a-z0-9-]"), "-")
 
-            val storage: ChatStorage = SqliteChatStorage(AndroidSqliteDriver(context))
+            val sqliteDriver = AndroidSqliteDriver(context)
+            val storage: ChatStorage = SqliteChatStorage(sqliteDriver)
+            val trustStore = SqlitePeerTrustStore(sqliteDriver)
+            val noiseKeyStorage = AndroidKeystoreNoiseKeyStorage(context)
             val engine = DirectChatEngine(
                 localDeviceId = deviceId,
                 localDisplayName = deviceName,
                 storage = storage,
                 transports = runtime.registeredAdapters(),
+                noiseKeyStorage = noiseKeyStorage,
+                peerTrustStore = trustStore,
             )
             return DirectChatController(runtime = runtime, engine = engine)
         }

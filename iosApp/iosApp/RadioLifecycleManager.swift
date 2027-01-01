@@ -79,8 +79,10 @@ final class RadioLifecycleManager: ObservableObject {
 
     init(
         keyStorage: DeviceKeyStorage = IosKeychainDeviceKeyStorage(),
-        identityStore: LocalIdentityStore = IosLocalIdentityStore()
+        identityStore: LocalIdentityStore = IosLocalIdentityStore(),
+        noiseKeyStorage: NoiseIdentityKeyStorage = IosKeychainNoiseKeyStorage(keyTag: IosKeychainNoiseKeyStorage.companion.DEFAULT_KEY_TAG)
     ) {
+        IosCryptoKitAesGcmBridge.register()
         let initialBleState = Self.currentBluetoothPermissionState()
         let sessionManager = DefaultSingleHopSessionManager()
         let bleDriver = IosCoreBluetoothDriver()
@@ -93,7 +95,6 @@ final class RadioLifecycleManager: ObservableObject {
             ?? (UIDevice.current.name.isEmpty ? "iOS Handset" : UIDevice.current.name)
         let deviceId = storedIdentity?.deviceId
             ?? "ios-\(UIDevice.current.identifierForVendor?.uuidString.lowercased() ?? "local")"
-
         let transportCoordinator = TransportCoordinator(
             localDeviceId: deviceId,
             localPlatform: "ios",
@@ -116,7 +117,9 @@ final class RadioLifecycleManager: ObservableObject {
             transports: adapters,
             transportCoordinator: transportCoordinator
         )
-        let sqliteStorage = SqliteChatStorage(driver: IosSqliteDriver())
+        let sqliteDriver = IosSqliteDriver()
+        let sqliteStorage = SqliteChatStorage(driver: sqliteDriver)
+        let peerTrustStore = SqlitePeerTrustStore(driver: sqliteDriver)
         self.chatEngine = DirectChatEngine(
             localDeviceId: deviceId,
             localDisplayName: deviceName,
@@ -124,7 +127,11 @@ final class RadioLifecycleManager: ObservableObject {
             peerTracker: NearbyPeerTracker(policy: AdaptiveScanPolicy()),
             transports: adapters,
             retryPolicy: OutboxRetryPolicy(),
-            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy())
+            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy()),
+            noiseKeyStorage: noiseKeyStorage,
+            peerTrustStore: peerTrustStore,
+            sessionManager: sessionManager,
+            rekeyInterval: NoiseTransportSession.companion.DEFAULT_REKEY_INTERVAL
         )
         self.coordinator = OnboardingCoordinator(
             keyStorage: keyStorage,
