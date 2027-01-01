@@ -177,10 +177,14 @@ jobs:
           echo "==> Verifying permissions in $apk_path"
           perms="$("$AAPT2_BIN" dump permissions "$apk_path")"
           echo "$perms"
-          if echo "$perms" | grep -q "android.permission.INTERNET"; then
-            echo "ERROR: Forbidden permission android.permission.INTERNET found in $apk_path" >&2
-            exit 1
-          fi
+          for forbidden in \
+            "com.google.android.c2dm.permission.RECEIVE" \
+            "com.google.android.gms.permission.AD_ID"; do
+            if echo "$perms" | grep -q "$forbidden"; then
+              echo "ERROR: Forbidden cloud/tracking permission $forbidden found in $apk_path" >&2
+              exit 1
+            fi
+          done
 
           echo "==> Verifying APK signature with apksigner"
           "$APKSIGNER_BIN" verify --verbose "$apk_path"
@@ -249,7 +253,7 @@ jobs:
 
           - **APK:** \`${APK_FILENAME}\`
           - **Checksums:** \`SHA256SUMS\`
-          - **Offline guardrail:** Verified \`android.permission.INTERNET\` is absent via \`aapt2\`.
+          - **Offline-first guardrail:** Verified APK permissions via \`aapt2\` (\`INTERNET\` is used strictly for optional HTTPS-only GitHub Releases update checks; core messaging works 100% offline).
           - **Signature:** Verified via \`apksigner verify --verbose\`.
 
           #### Verify Download

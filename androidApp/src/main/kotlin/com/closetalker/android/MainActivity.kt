@@ -13,10 +13,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.closetalker.android.ui.CloseTalkerApp
+import com.closetalker.android.update.AndroidApkInstallLauncher
+import com.closetalker.android.update.AppUpdateController
+import com.closetalker.android.update.HttpUrlConnectionReleaseClient
+import com.closetalker.android.update.SharedPreferencesUpdateStore
+import com.closetalker.android.update.UpdateCheckThrottle
 import com.closetalker.core.identity.AndroidKeystoreDeviceKeyStorage
 import com.closetalker.core.identity.AndroidLocalIdentityStore
 import com.closetalker.core.messaging.DirectChatUiSnapshot
+import com.closetalker.core.onboarding.AppDestination
 import com.closetalker.core.onboarding.OnboardingCoordinator
 import com.closetalker.core.onboarding.OnboardingUiState
 import com.closetalker.core.onboarding.RadioPermissionGroup
@@ -26,12 +34,15 @@ import com.closetalker.core.runtime.RuntimeReadiness
 import com.closetalker.core.transport.LinkHealthListener
 import com.closetalker.core.transport.LinkHealthSnapshot
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var runtime: CloseTalkerRuntime
     private lateinit var coordinator: OnboardingCoordinator
     private lateinit var controller: DirectChatController
+    private lateinit var updateController: AppUpdateController
     private lateinit var readinessState: MutableState<RuntimeReadiness>
     private lateinit var onboardingState: MutableState<OnboardingUiState>
     private lateinit var chatSnapshotState: MutableState<DirectChatUiSnapshot>
@@ -77,6 +88,18 @@ class MainActivity : ComponentActivity() {
             context = applicationContext,
             runtime = runtime,
         )
+        val installedVersion = AndroidApkInstallLauncher.resolveInstalledVersionName(applicationContext)
+        updateController = AppUpdateController(
+            currentVersionName = installedVersion,
+            httpClient = HttpUrlConnectionReleaseClient(
+                userAgent = "CloseTalker-Android/$installedVersion",
+            ),
+            throttle = UpdateCheckThrottle(
+                store = SharedPreferencesUpdateStore(applicationContext),
+            ),
+            updatesDir = File(applicationContext.cacheDir, "updates"),
+            installLauncher = AndroidApkInstallLauncher(applicationContext),
+        )
 
         readinessState = mutableStateOf(runtime.readiness())
         onboardingState = mutableStateOf(coordinator.currentState())
@@ -110,6 +133,7 @@ class MainActivity : ComponentActivity() {
             val readiness = readinessState.value
             val onboarding = onboardingState.value
             val chatSnapshot = chatSnapshotState.value
+            val updateState = updateController.state.collectAsStateWithLifecycle().value
 
             // Adaptive background/foreground outbox & staleness loop respecting battery policy.
             LaunchedEffect(chatSnapshot.adaptiveScanIntervalMs) {
@@ -120,10 +144,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Optional, throttled (24h) silent background update check after onboarding completes.
+            LaunchedEffect(onboarding.destination) {
+                if (onboarding.destination != AppDestination.ONBOARDING) {
+                    updateController.runAutoCheckIfDue()
+                }
+            }
+
             CloseTalkerApp(
                 readiness = readiness,
                 onboardingState = onboarding,
                 chatSnapshot = chatSnapshot,
+                updateState = updateState,
                 onDisplayNameDraftChange = { draft ->
                     onboardingState.value = coordinator.updateDisplayNameDraft(draft)
                 },
@@ -160,6 +192,22 @@ class MainActivity : ComponentActivity() {
                     controller.retryMessage(messageId)
                     refreshUiState()
                 },
+                onCheckForUpdates = {
+                    lifecycleScope.launch {
+                        updateController.checkForUpdatesManually()
+                    }
+                },
+                onDownloadUpdate = { release ->
+                    lifecycleScope.launch {
+                        updateController.downloadAndVerify(release)
+                    }
+                },
+                onInstallUpdate = {
+                    updateController.triggerInstallOrPermission()
+                },
+                onDismissUpdatePrompt = {
+                    updateController.dismissAutoPrompt(skipVersion = true)
+                },
             )
         }
     }
@@ -167,6 +215,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionsAndReadiness()
+        if (::updateController.isInitialized) {
+            updateController.refreshInstallPermissionState()
+        }
     }
 
     private fun requestRadioPermission(group: RadioPermissionGroup) {

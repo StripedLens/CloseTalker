@@ -10,7 +10,8 @@ set -euo pipefail
 # - rejects androidApp-release-unsigned.apk unless explicit opt-in is set
 # - allows androidApp-release-unsigned.apk with -PallowUnsignedRelease=true or
 #   CLOSETALKER_ALLOW_UNSIGNED_RELEASE=true while still verifying signed APKs and permissions
-# - fails closed when aapt2 reports android.permission.INTERNET
+# - allows android.permission.INTERNET (optional GitHub Releases updates)
+# - fails closed when aapt2 reports forbidden cloud push or ad-tracking permissions
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_SCRIPT="$ROOT_DIR/scripts/verify-offline-build.sh"
@@ -171,20 +172,35 @@ fi
 grep -q "androidApp-release-unsigned.apk" "$f/dist/SHA256SUMS" || fail "unsigned release APK missing from SHA256SUMS"
 pass "unsigned release APK accepted with CLOSETALKER_ALLOW_UNSIGNED_RELEASE=true"
 
-# 8. Forbidden android.permission.INTERNET fails closed
-f="$(setup_fixture internet-perm-fail signed)"
+# 8. Optional android.permission.INTERNET is allowed; forbidden cloud/tracking permissions fail closed
+f="$(setup_fixture internet-perm-allowed signed)"
 cat > "$f/sdk/build-tools/35.0.0/aapt2" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "package: com.closetalker.android"
 echo "uses-permission: name='android.permission.INTERNET'"
+echo "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'"
+EOF
+chmod +x "$f/sdk/build-tools/35.0.0/aapt2"
+if ! env -i PATH="/usr/bin:/bin" ANDROID_HOME="$f/sdk" "$f/scripts/verify-offline-build.sh" >"$f/out.log" 2>&1; then
+  cat "$f/out.log" >&2
+  fail "expected success when android.permission.INTERNET is declared for optional updates"
+fi
+pass "android.permission.INTERNET allowed for optional GitHub Releases updates"
+
+f="$(setup_fixture cloud-push-perm-fail signed)"
+cat > "$f/sdk/build-tools/35.0.0/aapt2" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "package: com.closetalker.android"
+echo "uses-permission: name='com.google.android.c2dm.permission.RECEIVE'"
 EOF
 chmod +x "$f/sdk/build-tools/35.0.0/aapt2"
 if env -i PATH="/usr/bin:/bin" ANDROID_HOME="$f/sdk" "$f/scripts/verify-offline-build.sh" >"$f/out.log" 2>&1; then
-  fail "expected failure when android.permission.INTERNET is present"
+  fail "expected failure when forbidden cloud push permission is present"
 fi
-grep -q "ERROR: Forbidden permission android.permission.INTERNET" "$f/out.log" || fail "expected forbidden permission error"
-pass "android.permission.INTERNET fails closed"
+grep -q "ERROR: Forbidden cloud/tracking permission com.google.android.c2dm.permission.RECEIVE" "$f/out.log" || fail "expected forbidden cloud permission error"
+pass "forbidden cloud push permission fails closed"
 
 # 9. Missing distributionSha256Sum fails closed before invoking Gradle
 f="$(setup_fixture missing-wrapper-sha256 signed)"

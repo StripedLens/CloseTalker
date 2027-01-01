@@ -42,7 +42,7 @@ jobs:
       - name: Run offline build verification script tests
         run: ./scripts/test-verify-offline-build.sh
 
-      - name: Verify built APKs omit android.permission.INTERNET
+      - name: Verify built APK permissions
         run: |
           set -euo pipefail
           AAPT2_BIN="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -60,10 +60,14 @@ jobs:
               echo "==> Verifying permissions in $apk"
               perms="$("$AAPT2_BIN" dump permissions "$apk")"
               echo "$perms"
-              if echo "$perms" | grep -q "android.permission.INTERNET"; then
-                echo "ERROR: Forbidden permission android.permission.INTERNET found in $apk" >&2
-                exit 1
-              fi
+              for forbidden in \
+                "com.google.android.c2dm.permission.RECEIVE" \
+                "com.google.android.gms.permission.AD_ID"; do
+                if echo "$perms" | grep -q "$forbidden"; then
+                  echo "ERROR: Forbidden cloud/tracking permission $forbidden found in $apk" >&2
+                  exit 1
+                fi
+              done
             fi
           done
           if [ "$checked" -eq 0 ]; then

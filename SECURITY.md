@@ -4,7 +4,7 @@
 
 CloseTalker is an **offline-first, single-hop local radio messaging** application. Its core security boundaries are:
 
-- **Zero Internet Access**: CloseTalker must never request or inherit `android.permission.INTERNET` (`tools:node="remove"` in `androidApp/src/main/AndroidManifest.xml`), cloud push notifications, remote accounts, or telemetry endpoints.
+- **Offline-First Core & Minimal Network Scope**: Core messaging, discovery, and first-launch onboarding require zero internet connectivity, zero remote accounts, zero cloud push notifications, and zero telemetry. On Android, `android.permission.INTERNET` (with `android:usesCleartextTraffic="false"`) and `android.permission.REQUEST_INSTALL_PACKAGES` are declared strictly for optional, HTTPS-only GitHub Releases APK update checks verified against `SHA256SUMS`.
 - **Single-Hop Direct Radio Transport**: All peer discovery and messaging occur strictly over direct single-hop local radio links (`hopCount == 1`, `maxHops == 1`). Multi-hop mesh relaying is rejected by the shared core contract.
 - **Local Cryptographic Identity & End-to-End Encryption (E2EE)**: Device identity keys and session encryption keys are generated and stored locally on-device with no central key server.
 - **Repository & Supply-Chain Hygiene**: Secrets, signing keystores (`*.jks`, `*.keystore`, `*.p12`, `*.pem`, `*.mobileprovision`), environment files (`.env*`), and personal commit-email PII must never be committed to public history.

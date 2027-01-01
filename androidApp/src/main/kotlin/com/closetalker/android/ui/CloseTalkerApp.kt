@@ -58,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.closetalker.android.update.GitHubReleaseInfo
+import com.closetalker.android.update.UpdateUiState
 import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.discovery.SignalQuality
 import com.closetalker.core.discovery.TrackedPeer
@@ -87,6 +89,7 @@ fun CloseTalkerApp(
     readiness: RuntimeReadiness,
     onboardingState: OnboardingUiState,
     chatSnapshot: DirectChatUiSnapshot,
+    updateState: UpdateUiState = UpdateUiState(currentVersionName = "0.1.0"),
     onDisplayNameDraftChange: (String) -> Unit = {},
     onCompleteOnboarding: () -> Unit = {},
     onUpdateDisplayName: (String) -> Unit = {},
@@ -97,6 +100,10 @@ fun CloseTalkerApp(
     onSelectPeer: (String) -> Unit = {},
     onSendMessage: (String) -> Unit = {},
     onRetryMessage: (String) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadUpdate: (GitHubReleaseInfo) -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onDismissUpdatePrompt: () -> Unit = {},
 ) {
     var activeTab by rememberSaveable { mutableStateOf(CloseTalkerTab.NEARBY) }
     var showIdentityCard by remember { mutableStateOf(false) }
@@ -138,6 +145,15 @@ fun CloseTalkerApp(
             }
 
             else -> {
+                if (updateState.showAutoPromptDialog) {
+                    UpdatePromptDialog(
+                        state = updateState,
+                        onDownloadUpdate = onDownloadUpdate,
+                        onInstallUpdate = onInstallUpdate,
+                        onDismiss = onDismissUpdatePrompt,
+                    )
+                }
+
                 Scaffold(
                     containerColor = CloseTalkerColors.Surface,
                     topBar = { CloseTalkerTopBar() },
@@ -185,9 +201,13 @@ fun CloseTalkerApp(
                                 readiness = readiness,
                                 onboardingState = onboardingState,
                                 snapshot = chatSnapshot,
+                                updateState = updateState,
                                 onOpenIdentityCard = { showIdentityCard = true },
                                 onRequestPermission = onRequestPermission,
                                 onOpenSystemSettings = onOpenSystemSettings,
+                                onCheckForUpdates = onCheckForUpdates,
+                                onDownloadUpdate = onDownloadUpdate,
+                                onInstallUpdate = onInstallUpdate,
                             )
                         }
                     }
@@ -976,9 +996,13 @@ private fun OfflineSettingsScreen(
     readiness: RuntimeReadiness,
     onboardingState: OnboardingUiState,
     snapshot: DirectChatUiSnapshot,
+    updateState: UpdateUiState,
     onOpenIdentityCard: () -> Unit,
     onRequestPermission: (RadioPermissionGroup) -> Unit,
     onOpenSystemSettings: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
+    onInstallUpdate: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
@@ -1049,7 +1073,7 @@ private fun OfflineSettingsScreen(
             rows = listOf(
                 "Status" to readiness.summaryStatus,
                 "Platform" to readiness.platformName,
-                "Offline-Only Mode" to if (readiness.offlineOnlyMode) "Enabled (no internet permission)" else "Disabled",
+                "Offline-Only Mode" to if (readiness.offlineOnlyMode) "Enabled (core messaging 100% offline)" else "Disabled",
                 "Topology" to if (readiness.singleHopOnly) "Single-hop direct only" else "Unsupported",
                 "Cloud Push" to if (readiness.cloudPushDisabled) "Disabled" else "Enabled",
                 "Local Identity" to if (readiness.identityInitialized) "Initialized (${onboardingState.peerCode})" else "Pending setup",
@@ -1081,6 +1105,13 @@ private fun OfflineSettingsScreen(
                 }
             }
         }
+
+        AppUpdatesCard(
+            state = updateState,
+            onCheckForUpdates = onCheckForUpdates,
+            onDownloadUpdate = onDownloadUpdate,
+            onInstallUpdate = onInstallUpdate,
+        )
 
         if (readiness.linkHealthSnapshots.isNotEmpty()) {
             Surface(
