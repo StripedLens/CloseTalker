@@ -10,7 +10,7 @@ CloseTalker is an offline-first, single-hop local radio messaging foundation bui
   - Single-hop session state machine (`com.closetalker.core.session.SessionStateMachine`)
   - Native radio transport adapters (`com.closetalker.core.transport.RadioTransportAdapter`)
   - Runtime readiness & portable contract verifier (`com.closetalker.core.runtime.CloseTalkerRuntime`, `CoreContractVerifier`)
-- **Android Shell (`androidApp`)**: Jetpack Compose application packaged as a self-contained universal APK (no ABI/density splits, no Google Play dependency metadata). Core messaging and first-launch onboarding run 100% offline using Bluetooth LE and local Wi-Fi permissions + lifecycle hooks; `android.permission.INTERNET` and `android.permission.REQUEST_INSTALL_PACKAGES` are declared strictly for optional, HTTPS-only in-app GitHub Releases APK update checks with SHA-256 verification.
+- **Android Shell (`androidApp`)**: Jetpack Compose application packaged as a self-contained universal APK (no ABI/density splits, no Google Play dependency metadata). Core messaging and first-launch onboarding run 100% offline over Bluetooth LE. Wi-Fi Direct and Wi-Fi Aware drivers exist but aren't used yet, so the app only asks for Bluetooth access (Location on Android 11 and older). Chat needs Android 10 or newer; `android.permission.INTERNET` and `android.permission.REQUEST_INSTALL_PACKAGES` are declared strictly for optional, HTTPS-only in-app GitHub Releases APK update checks with SHA-256 verification.
 - **iOS Shell (`iosApp`)**: SwiftUI Xcode project linking the static `Shared.xcframework` with all runtime dependencies bundled locally inside the app archive. Declares stubbed Bluetooth (`NSBluetoothAlwaysUsageDescription`) and local Wi-Fi (`NSLocalNetworkUsageDescription`, `_closetalker._tcp`) keys + `scenePhase` lifecycle hooks.
 - **Strict Non-Goals / Guardrails**:
   - 100% offline-capable core messaging and first launch — zero remote accounts, zero external messaging servers, zero telemetry, and zero cloud push notifications. Optional GitHub Releases update checks fail silently when offline.
@@ -18,11 +18,31 @@ CloseTalker is an offline-first, single-hop local radio messaging foundation bui
 
 ---
 
+## Using the Android app
+
+1. Enter a name and allow Bluetooth. If a permission or setting is missing, the app says which one and offers a button to fix it.
+2. Open CloseTalker on both phones. Each appears under **Nearby**; tap a name to chat.
+3. To be sure who you're talking to, open **My code** on one phone and **Scan code** on the other. This opens the chat and marks that person as **Verified**. Each person scans the other to verify both ways.
+
+The code is a `closetalker://v1/peer` link, so a phone's camera app can open it too if it supports app links. Some camera apps show it as plain text; the scanner in the app always works. Messages to someone who's out of range are sent when they're nearby again with the app open.
+
+**If phones don't find each other**, check **Settings > Diagnostics** on both. "Visible to others" and "Looking for others" should say Yes.
+
+### How a message gets through
+
+`AndroidBleDriver` finds phones and opens Bluetooth connections. `TransportCoordinator` tracks those connections, `DirectChatLinkBridge` connects them to the chat, and `DirectChatEngine` handles encryption, storage and delivery. `DirectChatController` creates all four.
+
+### Interface styles
+
+Colors, type, spacing, shapes and sizes live in `androidApp/src/main/kotlin/com/closetalker/android/ui/theme/DesignTokens.kt`. Screens use those names instead of their own values.
+
+---
+
 ## Prerequisites
 
 ### Android (Linux / macOS / Windows)
 - JDK 17 or 21 (`JAVA_HOME` set)
-- Android SDK (`ANDROID_HOME` set) with Platform `android-35` and Build-Tools `35.0.0`
+- Android SDK (`ANDROID_HOME` set) with Platform `android-37.2` and Build-Tools `35.0.0`
 
 ### iOS (macOS only)
 - Xcode 15+ with iOS 16+ SDK
@@ -246,7 +266,7 @@ CLOSETALKER_OFFLINE_BUILD=1 xcodebuild test \
 
 Developers integrating Bluetooth Low Energy, Wi-Fi Direct, or Wi-Fi Aware implement `com.closetalker.core.transport.RadioTransportAdapter` once per platform while sharing identity, discovery, and single-hop session logic:
 
-- **Android (Kotlin)**: Implement `RadioTransportAdapter` (see `androidApp/src/main/kotlin/com/closetalker/android/AndroidStubTransportAdapter.kt`) and register it with `CloseTalkerRuntime` in `RadioLifecycleObserver.createDefaultRuntime`.
+- **Android (Kotlin)**: Implement `RadioTransportAdapter` (see `androidApp/src/main/kotlin/com/closetalker/android/AndroidStubTransportAdapter.kt`) and add it to the drivers in `DirectChatController.create`.
 - **iOS (Swift)**: Conform to `Shared.RadioTransportAdapter` (see `iosApp/iosApp/RadioLifecycleManager.swift`) and pass it to `CloseTalkerRuntime` in `RadioLifecycleManager`.
 
 ---

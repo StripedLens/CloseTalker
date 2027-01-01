@@ -23,6 +23,9 @@ object CloseTalkerProtocol {
     /** GATT characteristic advertising the dynamic BLE L2CAP PSM (2-byte little-endian uint16). */
     const val BLE_PSM_CHARACTERISTIC_UUID: String = "7c8e1002-4a3b-4c5d-9e6f-102030405060"
 
+    /** Readable characteristic carrying a [PeerHello], so a phone can be listed by stable ID. */
+    const val BLE_IDENTITY_CHARACTERISTIC_UUID: String = "7c8e1003-4a3b-4c5d-9e6f-102030405060"
+
     /** Wi-Fi Aware discovery service identifier (local peer-to-peer only). */
     const val WIFI_AWARE_SERVICE_NAME: String = "closetalker_p2p_v1"
 
@@ -400,9 +403,16 @@ class OrderedFrameTracker {
             }
             return ready
         }
-        pendingOutOfOrder[seq] = frame
+        // Bounded: a peer that never fills the gap must not be able to exhaust memory.
+        if (pendingOutOfOrder.size < MAX_PENDING_OUT_OF_ORDER) {
+            pendingOutOfOrder[seq] = frame
+        }
         return emptyList()
     }
 
     fun pendingOutOfOrderCount(): Int = pendingOutOfOrder.size
+
+    companion object {
+        const val MAX_PENDING_OUT_OF_ORDER: Int = 32
+    }
 }

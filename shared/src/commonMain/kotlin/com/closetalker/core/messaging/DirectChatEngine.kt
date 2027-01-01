@@ -9,6 +9,7 @@ import com.closetalker.core.crypto.NoisePattern
 import com.closetalker.core.crypto.NoiseReplayException
 import com.closetalker.core.crypto.NoiseTransportSession
 import com.closetalker.core.crypto.NoiseWireCodec
+import com.closetalker.core.crypto.PlatformCrypto
 import com.closetalker.core.discovery.AdaptiveScanPolicy
 import com.closetalker.core.discovery.AdaptiveScanScheduler
 import com.closetalker.core.discovery.DiscoveredPeer
@@ -90,9 +91,35 @@ data class DirectChatUiSnapshot(
     val adaptiveScanIntervalMs: Long,
     val isForeground: Boolean,
     val pendingOutboxCount: Int,
+    val verifiedPeerIds: Set<String> = emptySet(),
+    val keyChangedPeerIds: Set<String> = emptySet(),
+    val selectedPeerSecured: Boolean = false,
 ) {
+    val selectedPeerVerified: Boolean
+        get() = selectedPeerId != null && selectedPeerId in verifiedPeerIds
+
+    val selectedPeerKeyChanged: Boolean
+        get() = selectedPeerId != null && selectedPeerId in keyChangedPeerIds
+
     val showOfflinePeerBanner: Boolean
         get() = selectedPeerId != null && !selectedPeerReachable
+}
+
+/**
+ * Result of trusting a chat key read from a peer's QR code in person.
+ */
+enum class ScanTrustResult {
+    /** The key is saved as verified. */
+    VERIFIED,
+
+    /** A different key was already verified for this person; nothing changed. */
+    VERIFIED_KEY_CONFLICT,
+
+    /** The code belongs to this device. */
+    OWN_CODE,
+
+    /** The key is not a valid P-256 public key. */
+    INVALID_KEY,
 }
 
 /**
@@ -152,6 +179,15 @@ class DirectChatEngine(
     private val pendingHandshakes = linkedMapOf<String, PendingHandshake>()
     private val activeNoiseSessions = linkedMapOf<String, NoiseTransportSession>()
     private val activeSessionRecords = linkedMapOf<String, SingleHopSession>()
+    private val keyChangedPeers = mutableSetOf<String>()
+    private val handshakeTimeouts = mutableMapOf<String, Int>()
+
+    /**
+     * True when links are opened and closed by [DirectChatLinkBridge]. Messages then wait for a
+     * secure link without using up their delivery attempts, and a handshake that could not be
+     * sent is discarded so it can be started again.
+     */
+    var linksAreManaged: Boolean = false
 
     init {
         require(localDeviceId.isNotBlank()) { "localDeviceId must not be blank" }
@@ -176,11 +212,14 @@ class DirectChatEngine(
     }
 
     fun onPeerDiscovered(peer: DiscoveredPeer) {
-        peerTracker.onPeerDiscovered(peer)
+        // A name sent over the air is unproven, so it never replaces the one from a scanned code.
+        val verifiedName = peerTrustStore.getTrustedPeer(peer.peerId)?.takeIf { it.verified }?.displayName
+        val displayName = verifiedName ?: peer.displayName
+        peerTracker.onPeerDiscovered(peer.copy(displayName = displayName))
         storage.upsertPeer(
             StoredPeer(
                 peerId = peer.peerId,
-                displayName = peer.displayName,
+                displayName = displayName,
                 lastMedium = peer.medium,
                 lastSignalDbm = peer.signalStrengthDbm,
                 lastSeenEpochMs = peer.lastSeenEpochMs,
@@ -217,6 +256,106 @@ class DirectChatEngine(
             initiateNoiseHandshake(peerId, tracked.medium)
         }
         return true
+    }
+
+    /**
+     * Saves the chat key from a QR code scanned in person and prepares a chat with its owner.
+     *
+     * Seeing the code in person outranks a key first learned over the air, because an impostor may
+     * have connected first. A key that was itself verified in person is only replaced when the user
+     * explicitly confirms with [replaceVerifiedKey].
+     */
+    fun trustScannedPeer(
+        peerId: String,
+        chatPublicKey: ByteArray,
+        displayName: String,
+        nowEpochMs: Long,
+        replaceVerifiedKey: Boolean = false,
+    ): ScanTrustResult {
+        if (peerId == localDeviceId) return ScanTrustResult.OWN_CODE
+        if (!PlatformCrypto.validateP256PublicKey(chatPublicKey)) return ScanTrustResult.INVALID_KEY
+
+        val existing = peerTrustStore.getTrustedPeer(peerId)
+        val keyDiffers = existing != null && !existing.staticP256PublicKey.contentEquals(chatPublicKey)
+        if (keyDiffers && existing?.verified == true && !replaceVerifiedKey) {
+            return ScanTrustResult.VERIFIED_KEY_CONFLICT
+        }
+        if (keyDiffers) {
+            // Any open session was made with the key we no longer trust.
+            closePeerSession(peerId)
+        }
+        peerTrustStore.pinPeerKey(
+            peerId = peerId,
+            staticP256PublicKey = chatPublicKey,
+            displayName = displayName,
+            verified = true,
+            nowEpochMs = nowEpochMs,
+            allowReplace = keyDiffers,
+        )
+        keyChangedPeers.remove(peerId)
+        handshakeTimeouts.remove(peerId)
+
+        val stored = storage.getPeer(peerId)
+        storage.upsertPeer(
+            stored?.copy(displayName = displayName) ?: StoredPeer(
+                peerId = peerId,
+                displayName = displayName,
+                lastMedium = RadioMedium.BLUETOOTH_LE,
+                lastSignalDbm = null,
+                lastSeenEpochMs = 0L,
+            ),
+        )
+        // List the person under Chats straight away so the conversation can be found again.
+        if (storage.getThreadForPeer(peerId) == null) {
+            storage.upsertThread(
+                ChatThread(
+                    threadId = threadIdFor(peerId),
+                    peerId = peerId,
+                    peerDisplayName = displayName,
+                    lastMedium = RadioMedium.BLUETOOTH_LE,
+                    lastMessagePreview = "",
+                    lastMessageAtEpochMs = nowEpochMs,
+                    unreadCount = 0,
+                ),
+            )
+        }
+        return ScanTrustResult.VERIFIED
+    }
+
+    /**
+     * Forgets everything tied to the current keys before a new identity is created. Messages that
+     * were still waiting are marked as not sent, so they never go out under the new identity
+     * unless the user retries them. Chat history is kept.
+     */
+    fun prepareForIdentityReset() {
+        closeAllSessions()
+        peerTrustStore.clearAll()
+        noiseKeyStorage.deleteStaticKey()
+        keyChangedPeers.clear()
+        handshakeTimeouts.clear()
+        storage.listPendingOutboxMessages().forEach { message ->
+            storage.updateMessageDelivery(
+                messageId = message.messageId,
+                deliveryState = DeliveryState.FAILED,
+                attemptCount = message.attemptCount,
+                nextRetryAtEpochMs = null,
+                lastError = "Your identity was reset",
+            )
+        }
+    }
+
+    /** True when [peerId] is selected or still has messages waiting to be delivered. */
+    fun wantsLinkTo(peerId: String): Boolean =
+        peerId == selectedPeerId || storage.listPendingOutboxMessages().any { it.recipientId == peerId }
+
+    /** Sends everything waiting for [peerId] now that a secure session is open. */
+    fun flushOutbox(peerId: String, nowEpochMs: Long) {
+        if (activeNoiseSessionFor(peerId) == null) return
+        storage.listPendingOutboxMessages()
+            .filter { it.recipientId == peerId && it.attemptCount < it.maxRetries }
+            .forEach { message ->
+                attemptSend(message, peerTracker.getPeer(peerId)?.medium ?: RadioMedium.BLUETOOTH_LE, nowEpochMs)
+            }
     }
 
     fun clearSelectedPeer() {
@@ -276,7 +415,25 @@ class DirectChatEngine(
             payload = NoiseWireCodec.encodeHandshakeMessage(pattern, messageIndex = 0, handshakeBytes = msg1.bytes),
             maxHops = 1,
         )
-        return adapter.sendFrame(frame)
+        val sent = adapter.sendFrame(frame)
+        if (!sent && linksAreManaged) {
+            closePeerSession(peerId)
+        }
+        return sent
+    }
+
+    /**
+     * Records that [peerId] did not complete a handshake in time and discards it.
+     *
+     * Someone who lacks the private key for a saved identity never finishes, so repeated timeouts
+     * with a saved key are shown to the user as "couldn't confirm this is them".
+     */
+    fun onHandshakeTimedOut(peerId: String) {
+        closePeerSession(peerId)
+        if (peerTrustStore.getPinnedPublicKey(peerId) == null) return
+        val timeouts = (handshakeTimeouts[peerId] ?: 0) + 1
+        handshakeTimeouts[peerId] = timeouts
+        if (timeouts >= UNCONFIRMED_AFTER_TIMEOUTS) keyChangedPeers.add(peerId)
     }
 
     /**
@@ -364,6 +521,10 @@ class DirectChatEngine(
             if (nowEpochMs < dueAt) continue
 
             val peerReachable = peerTracker.isPeerReachable(message.recipientId)
+            if (linksAreManaged && (!peerReachable || activeNoiseSessionFor(message.recipientId) == null)) {
+                // Still waiting for the person to come back into range or for the secure link.
+                continue
+            }
             if (message.attemptCount >= message.maxRetries) {
                 val reason = if (peerReachable) {
                     "No delivery ACK received after ${message.maxRetries} attempts"
@@ -545,6 +706,9 @@ class DirectChatEngine(
             adaptiveScanIntervalMs = scanIntervalMs,
             isForeground = foreground,
             pendingOutboxCount = storage.listPendingOutboxMessages().size,
+            verifiedPeerIds = peerTrustStore.listTrustedPeers().filter { it.verified }.map { it.peerId }.toSet(),
+            keyChangedPeerIds = keyChangedPeers.toSet(),
+            selectedPeerSecured = selectedId != null && activeNoiseSessionFor(selectedId) != null,
         )
     }
 
@@ -686,6 +850,7 @@ class DirectChatEngine(
                 nowEpochMs = nowEpochMs,
             )
         } catch (_: NoiseAuthenticationException) {
+            keyChangedPeers.add(peerId)
             transport.close()
             pending.state.zeroize()
             pendingHandshakes.remove(peerId)
@@ -698,6 +863,8 @@ class DirectChatEngine(
             handshakeHash = transport.getHandshakeHash(),
         )
         pendingHandshakes.remove(peerId)
+        keyChangedPeers.remove(peerId)
+        handshakeTimeouts.remove(peerId)
         activeNoiseSessions.remove(peerId)?.close()
         activeNoiseSessions[peerId] = transport
         activeSessionRecords[peerId] = connectedSession
@@ -711,6 +878,16 @@ class DirectChatEngine(
     ) {
         val nextAttempt = message.attemptCount + 1
         val nextRetryAt = nowEpochMs + retryPolicy.delayForAttempt(nextAttempt)
+
+        if (linksAreManaged && activeNoiseSessionFor(message.recipientId) == null) {
+            // The bridge opens the link and then calls flushOutbox; waiting is not a failed attempt.
+            if (peerTracker.isPeerReachable(message.recipientId) &&
+                !pendingHandshakes.containsKey(message.recipientId)
+            ) {
+                initiateNoiseHandshake(message.recipientId, medium)
+            }
+            if (activeNoiseSessionFor(message.recipientId) == null) return
+        }
 
         if (!peerTracker.isPeerReachable(message.recipientId)) {
             storage.updateMessageDelivery(
@@ -745,7 +922,7 @@ class DirectChatEngine(
 
         val packet = MessagePacket(
             messageId = message.messageId,
-            senderId = message.senderId,
+            senderId = localDeviceId,
             recipientId = message.recipientId,
             timestampEpochMs = message.timestampEpochMs,
             body = message.body,
@@ -753,7 +930,7 @@ class DirectChatEngine(
         )
         val innerFrame = DirectPacketCodec.encode(sessionId = noiseSession.sessionId, packet = packet)
         val encryptedFrame = noiseSession.encryptFrame(
-            senderId = message.senderId,
+            senderId = localDeviceId,
             recipientId = message.recipientId,
             plaintext = innerFrame.payload,
             maxHops = 1,
@@ -917,6 +1094,8 @@ class DirectChatEngine(
     }
 
     companion object {
+        private const val UNCONFIRMED_AFTER_TIMEOUTS = 2
+
         fun threadIdFor(peerId: String): String = "direct-$peerId"
     }
 }

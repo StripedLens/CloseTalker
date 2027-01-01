@@ -1,96 +1,191 @@
 package com.closetalker.android
 
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
 import android.content.Context
-import android.os.Build
+import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.closetalker.android.transport.AndroidBleDriver
+import com.closetalker.android.transport.BleDiagnostics
 import com.closetalker.core.crypto.AndroidKeystoreNoiseKeyStorage
-import com.closetalker.core.discovery.DiscoveredPeer
+import com.closetalker.core.identity.LocalIdentityStore
+import com.closetalker.core.identity.PeerIdentityCodec
 import com.closetalker.core.identity.SqlitePeerTrustStore
+import com.closetalker.core.messaging.CoordinatorTransportAdapter
 import com.closetalker.core.messaging.DirectChatEngine
+import com.closetalker.core.messaging.DirectChatLinkBridge
 import com.closetalker.core.messaging.DirectChatUiSnapshot
+import com.closetalker.core.messaging.ScanTrustResult
 import com.closetalker.core.runtime.CloseTalkerRuntime
-import com.closetalker.core.runtime.RuntimeReadiness
+import com.closetalker.core.session.DefaultSingleHopSessionManager
 import com.closetalker.core.storage.AndroidSqliteDriver
-import com.closetalker.core.storage.ChatStorage
 import com.closetalker.core.storage.SqliteChatStorage
+import com.closetalker.core.transport.PeerHello
+import com.closetalker.core.transport.TransportCoordinator
 
 /**
- * Android UI controller owning the local SQLite-backed [DirectChatEngine]
- * and [CloseTalkerRuntime]. Performs zero network calls.
+ * Owns the chat engine, the Bluetooth driver and the bridge between them. Main thread only.
+ * Performs zero network calls.
  */
-class DirectChatController(
+class DirectChatController private constructor(
+    private val context: Context,
     val runtime: CloseTalkerRuntime,
-    val engine: DirectChatEngine,
+    private val engine: DirectChatEngine,
+    private val bleDriver: AndroidBleDriver,
+    coordinator: TransportCoordinator,
+    private val onRadioSettingsChanged: () -> Unit,
+    private val onChanged: () -> Unit,
 ) {
-    fun readiness(): RuntimeReadiness = runtime.readiness()
+    private val main = Handler(Looper.getMainLooper())
+    private var redrawScheduled = false
+    private val notifyChanged = Runnable {
+        redrawScheduled = false
+        onChanged()
+    }
+    private val bridge = DirectChatLinkBridge(
+        engine = engine,
+        coordinator = coordinator,
+        clockEpochMs = System::currentTimeMillis,
+        onChanged = ::scheduleChanged,
+    )
+    private var foreground = false
+
+    val localDeviceId: String get() = engine.localDeviceId
+
+    /** The public key that secures this phone's chats. It changes only when the identity is reset. */
+    val chatPublicKey: ByteArray by lazy { engine.localStaticP256PublicKey() }
+
+    private val settingsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onRadioSettingsChanged()
+    }
 
     fun snapshot(): DirectChatUiSnapshot = engine.snapshot()
 
-    fun selectPeer(peerId: String): Boolean = engine.selectPeer(peerId)
+    fun diagnostics(): BleDiagnostics = bleDriver.diagnostics()
 
-    fun sendMessage(body: String, nowEpochMs: Long = System.currentTimeMillis()) {
+    fun openChat(peerId: String): Boolean = bridge.openChat(peerId)
+
+    fun closeChat() = engine.clearSelectedPeer()
+
+    fun sendMessage(body: String) {
         if (body.isBlank() || engine.selectedPeerId() == null) return
-        engine.sendMessage(body = body, nowEpochMs = nowEpochMs)
+        engine.sendMessage(body = body.trim(), nowEpochMs = System.currentTimeMillis())
     }
 
-    fun retryMessage(messageId: String, nowEpochMs: Long = System.currentTimeMillis()) {
-        engine.retryMessage(messageId = messageId, nowEpochMs = nowEpochMs)
+    fun retryMessage(messageId: String) {
+        engine.retryMessage(messageId = messageId, nowEpochMs = System.currentTimeMillis())
     }
 
-    fun tickOutbox(nowEpochMs: Long = System.currentTimeMillis()) {
-        engine.pruneStalePeers(nowEpochMs)
-        engine.processOutbox(nowEpochMs)
-    }
+    fun trust(invite: PeerInvite.Ready, replaceVerifiedKey: Boolean): ScanTrustResult = engine.trustScannedPeer(
+        peerId = invite.peerId,
+        chatPublicKey = invite.chatPublicKey,
+        displayName = invite.displayName,
+        nowEpochMs = System.currentTimeMillis(),
+        replaceVerifiedKey = replaceVerifiedKey,
+    )
 
-    fun onPeerDiscovered(peer: DiscoveredPeer) {
-        engine.onPeerDiscovered(peer)
-    }
+    /** People in range whose device matches a typed code. Finding someone never verifies them. */
+    fun findNearbyByCode(code: String): List<String> = engine.snapshot().nearbyPeers
+        .filter { it.isReachable && PeerIdentityCodec.peerCodeForDeviceId(it.peerId).equals(code, ignoreCase = true) }
+        .map { it.peerId }
 
-    fun onPeerLost(peerId: String) {
-        engine.onPeerLost(peerId)
-    }
+    fun tick() = bridge.tick()
+
+    fun onDisplayNameChanged() = bleDriver.refreshHello()
 
     fun onForeground() {
-        runtime.onForeground()
+        if (foreground) return
+        foreground = true
         engine.setForeground(true)
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+        }
+        ContextCompat.registerReceiver(context, settingsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
     }
 
     fun onBackground() {
+        if (!foreground) return
+        foreground = false
+        context.unregisterReceiver(settingsReceiver)
         runtime.onBackground()
         engine.setForeground(false)
     }
 
+    /** Starts the radio when the phone is ready for it and stops it cleanly when it is not. */
+    fun applyRadioState(ready: Boolean) {
+        if (foreground && ready) runtime.onForeground() else runtime.onBackground()
+    }
+
+    /** Deletes the chat key, trusted people and open sessions. Chat history stays. */
+    fun prepareForIdentityReset() {
+        runtime.onBackground()
+        engine.prepareForIdentityReset()
+    }
+
     fun close() {
+        onBackground()
+        bridge.detach()
         engine.closeAllSessions()
+        main.removeCallbacks(notifyChanged)
         engine.storage.close()
     }
 
+    /** Radio events arrive in bursts, so redraw at most a few times a second. */
+    private fun scheduleChanged() {
+        if (redrawScheduled) return
+        redrawScheduled = true
+        main.postDelayed(notifyChanged, REDRAW_DELAY_MS)
+    }
+
     companion object {
-        fun createDefault(
+        private const val REDRAW_DELAY_MS = 150L
+
+        fun create(
             context: Context,
-            runtime: CloseTalkerRuntime = RadioLifecycleObserver.createDefaultRuntime(context),
+            identityStore: LocalIdentityStore,
+            localDeviceId: String,
+            onRadioSettingsChanged: () -> Unit,
+            onChanged: () -> Unit,
         ): DirectChatController {
-            val storedIdentity = runtime.identityStore.getIdentity()
-            val deviceName = storedIdentity?.displayName
-                ?: Build.MODEL?.takeIf { it.isNotBlank() }
-                ?: "Android Handset"
-            val deviceId = storedIdentity?.deviceId
-                ?: "android-${Build.BOARD ?: "local"}-${Build.DEVICE ?: "device"}"
-                    .lowercase()
-                    .replace(Regex("[^a-z0-9-]"), "-")
+            val currentName = { PeerHello.cleanDisplayName(identityStore.getIdentity()?.displayName.orEmpty()) }
+            val bleDriver = AndroidBleDriver(context) { PeerHello(localDeviceId, currentName()) }
+            val sessionManager = DefaultSingleHopSessionManager()
+            val coordinator = TransportCoordinator(
+                localDeviceId = localDeviceId,
+                localPlatform = "android",
+                sessionManager = sessionManager,
+                initialDrivers = listOf(bleDriver),
+            )
+            // Moving a chat to Wi-Fi has no timeout yet and could stall it, so chats stay on Bluetooth.
+            coordinator.wifiUpgradesEnabled = false
 
             val sqliteDriver = AndroidSqliteDriver(context)
-            val storage: ChatStorage = SqliteChatStorage(sqliteDriver)
-            val trustStore = SqlitePeerTrustStore(sqliteDriver)
-            val noiseKeyStorage = AndroidKeystoreNoiseKeyStorage(context)
             val engine = DirectChatEngine(
-                localDeviceId = deviceId,
-                localDisplayName = deviceName,
-                storage = storage,
-                transports = runtime.registeredAdapters(),
-                noiseKeyStorage = noiseKeyStorage,
-                peerTrustStore = trustStore,
+                localDeviceId = localDeviceId,
+                localDisplayName = currentName(),
+                storage = SqliteChatStorage(sqliteDriver),
+                transports = listOf(CoordinatorTransportAdapter(coordinator)),
+                noiseKeyStorage = AndroidKeystoreNoiseKeyStorage(context),
+                peerTrustStore = SqlitePeerTrustStore(sqliteDriver),
             )
-            return DirectChatController(runtime = runtime, engine = engine)
+            return DirectChatController(
+                context = context,
+                runtime = CloseTalkerRuntime(
+                    identityStore = identityStore,
+                    sessionManager = sessionManager,
+                    transports = listOf(bleDriver),
+                    transportCoordinator = coordinator,
+                ),
+                engine = engine,
+                bleDriver = bleDriver,
+                coordinator = coordinator,
+                onRadioSettingsChanged = onRadioSettingsChanged,
+                onChanged = onChanged,
+            )
         }
     }
 }

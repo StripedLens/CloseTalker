@@ -1,5 +1,6 @@
 package com.closetalker.core.transport
 
+import com.closetalker.core.discovery.DiscoveredPeer
 import com.closetalker.core.discovery.RadioMedium
 
 /**
@@ -60,4 +61,12 @@ interface ApplicationFrameListener {
         sequenceNumber: Long,
         payload: ByteArray,
     )
+}
+
+/**
+ * Observer notified when a nearby peer is found by, or disappears from, direct radio discovery.
+ */
+interface PeerEventListener {
+    fun onPeerDiscovered(peer: DiscoveredPeer)
+    fun onPeerLost(peerId: String)
 }

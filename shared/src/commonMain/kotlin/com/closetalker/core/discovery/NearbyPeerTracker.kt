@@ -131,6 +131,25 @@ class NearbyPeerTracker(
         )
     }
 
+    /** Keeps a peer reachable while a direct link to it is open, even between scan results. */
+    fun markSeen(peerId: String, nowEpochMs: Long) {
+        val existing = trackedPeers[peerId] ?: return
+        trackedPeers[peerId] = existing.copy(
+            lastSeenEpochMs = maxOf(existing.lastSeenEpochMs, nowEpochMs),
+            isReachable = true,
+            signalBars = if (existing.isReachable) {
+                existing.signalBars
+            } else {
+                rssiToBars(existing.smoothedSignalDbm?.roundToInt())
+            },
+            signalQuality = if (existing.isReachable) {
+                existing.signalQuality
+            } else {
+                barsToQuality(rssiToBars(existing.smoothedSignalDbm?.roundToInt()))
+            },
+        )
+    }
+
     override fun onPeerLost(peerId: String) {
         val existing = trackedPeers[peerId] ?: return
         trackedPeers[peerId] = existing.copy(

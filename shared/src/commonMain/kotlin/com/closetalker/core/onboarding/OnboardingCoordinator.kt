@@ -108,6 +108,12 @@ class OnboardingCoordinator(
     private var displayNameError: String? = null
     private var verificationFeedback: String? = null
 
+    /**
+     * Supplies the P-256 key that secures this device's chats, so the QR code can carry it.
+     * Without it the code still identifies this person but cannot verify their chats.
+     */
+    var chatPublicKeyProvider: (() -> ByteArray)? = null
+
     init {
         currentPublicKeys = keyStorage.getOrCreateKeyPairs()
         val stored = identityStore.getIdentity()
@@ -137,7 +143,11 @@ class OnboardingCoordinator(
     fun currentState(): OnboardingUiState {
         val peerCode = PeerIdentityCodec.derivePeerCode(currentPublicKeys)
         val effectiveName = displayNameDraft.trim().ifEmpty { currentIdentity?.displayName ?: "CloseTalker" }
-        val qrPayload = PeerIdentityCodec.encodeQrPayload(currentPublicKeys, effectiveName)
+        val qrPayload = PeerIdentityCodec.encodeQrPayload(
+            publicKeys = currentPublicKeys,
+            displayName = effectiveName,
+            chatPublicKey = chatPublicKeyProvider?.invoke(),
+        )
         val destination = if (currentIdentity?.onboardingCompleted == true) {
             AppDestination.DISCOVERY
         } else {
@@ -245,7 +255,7 @@ class OnboardingCoordinator(
     fun verifyPeerInput(rawInput: String): OnboardingUiState {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
-            verificationFeedback = "Enter a peer code (e.g. CT-7492-K8) or QR payload"
+            verificationFeedback = "Scan or paste their QR code"
             return currentState()
         }
 
@@ -266,8 +276,7 @@ class OnboardingCoordinator(
                 verificationFeedback = "That is your own local peer code"
                 return currentState()
             }
-            recordVerifiedPeer(normalizedCode, "Nearby Peer")
-            verificationFeedback = "Verified peer code $normalizedCode"
+            verificationFeedback = "A typed code can't verify someone. Scan their QR code instead."
             return currentState()
         }
 
