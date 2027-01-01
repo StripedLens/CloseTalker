@@ -11,6 +11,10 @@ import com.closetalker.core.identity.InMemoryIdentityStore
 import com.closetalker.core.identity.LocalIdentity
 import com.closetalker.core.identity.LocalIdentityStore
 import com.closetalker.core.identity.PeerIdentityCodec
+import com.closetalker.core.messaging.DirectChatEngine
+import com.closetalker.core.messaging.InMemoryDirectLinkBus
+import com.closetalker.core.messaging.IncomingFrameOutcome
+import com.closetalker.core.messaging.LinkBusTransportAdapter
 import com.closetalker.core.onboarding.AppDestination
 import com.closetalker.core.onboarding.OnboardingCoordinator
 import com.closetalker.core.onboarding.RadioPermissionGroup
@@ -20,6 +24,7 @@ import com.closetalker.core.session.DefaultSingleHopSessionManager
 import com.closetalker.core.session.SessionStateMachine
 import com.closetalker.core.session.SessionStatus
 import com.closetalker.core.session.SingleHopSession
+import com.closetalker.core.storage.DeliveryState
 import com.closetalker.core.transport.RadioTransportAdapter
 import com.closetalker.core.transport.StubRadioTransportAdapter
 import com.closetalker.core.transport.TransportCapability
@@ -234,7 +239,49 @@ object CoreContractVerifier {
         discovery.stopDiscovery()
         check("discovery_stopped", discovery.state == DiscoveryState.IDLE)
 
-        // 6. Cryptographic device identity, Ed25519/X25519 keypairs, peer code, and zero-network onboarding
+        // 6. Single-hop framed direct chat, explicit delivery ACK, and zero third-device forwarding
+        val bus = InMemoryDirectLinkBus()
+        val deviceA = DirectChatEngine(
+            localDeviceId = "device-a",
+            localDisplayName = "Device A",
+            transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
+        )
+        val deviceB = DirectChatEngine(
+            localDeviceId = "device-b",
+            localDisplayName = "Device B",
+            transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
+        )
+        val deviceC = DirectChatEngine(
+            localDeviceId = "device-c",
+            localDisplayName = "Device C",
+            transports = listOf(LinkBusTransportAdapter(RadioMedium.WIFI_DIRECT, bus)),
+        )
+        bus.registerEndpoint("device-a") { incoming -> deviceA.onIncomingFrame(incoming, 1_700_000_002_000L) }
+        bus.registerEndpoint("device-b") { incoming -> deviceB.onIncomingFrame(incoming, 1_700_000_002_000L) }
+        bus.registerEndpoint("device-c") { incoming -> deviceC.onIncomingFrame(incoming, 1_700_000_002_000L) }
+
+        deviceA.onPeerDiscovered(
+            DiscoveredPeer("device-b", "Device B", RadioMedium.WIFI_DIRECT, -52, 1_700_000_001_500L),
+        )
+        deviceB.onPeerDiscovered(
+            DiscoveredPeer("device-a", "Device A", RadioMedium.WIFI_DIRECT, -52, 1_700_000_001_500L),
+        )
+        check("direct_chat_select_peer", deviceA.selectPeer("device-b"))
+        val sentDirect = deviceA.sendMessage("Single-hop ping", 1_700_000_002_000L)
+        check("direct_chat_ack_delivered", sentDirect.deliveryState == DeliveryState.DELIVERED)
+        check(
+            "direct_chat_received_by_recipient",
+            deviceB.storage.listMessages(DirectChatEngine.threadIdFor("device-a")).size == 1,
+        )
+
+        // Third device overhears a frame addressed to device-b and must drop it without forwarding.
+        val framesBeforeThirdDevice = bus.allTransmittedFrames().size
+        val overheard = bus.allTransmittedFrames().first()
+        val thirdDeviceOutcome = deviceC.onIncomingFrame(overheard, 1_700_000_002_100L)
+        check("third_device_drops_non_local", thirdDeviceOutcome == IncomingFrameOutcome.DROPPED_NOT_FOR_LOCAL_DEVICE)
+        check("third_device_never_forwards", bus.allTransmittedFrames().size == framesBeforeThirdDevice)
+
+        // 7. Cryptographic device identity, Ed25519/X25519 keypairs, peer code, and zero-network onboarding
         val keyStorage = InMemoryDeviceKeyStorage(hardwareBackedFlag = true)
         val keys = keyStorage.getOrCreateKeyPairs()
         val testMessage = "closetalker-offline-verify".encodeToByteArray()
@@ -258,7 +305,6 @@ object CoreContractVerifier {
             "display_name_edit_preserves_public_key",
             renamed.ed25519PublicKeyHex == completed.ed25519PublicKeyHex && renamed.peerCode == peerCode,
         )
-
         return ContractVerificationReport(
             passed = failures.isEmpty(),
             checksRun = checks,

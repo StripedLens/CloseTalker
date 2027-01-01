@@ -7,25 +7,32 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.ActivityCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import com.closetalker.android.ui.CloseTalkerApp
 import com.closetalker.core.identity.AndroidKeystoreDeviceKeyStorage
 import com.closetalker.core.identity.AndroidLocalIdentityStore
+import com.closetalker.core.messaging.DirectChatUiSnapshot
 import com.closetalker.core.onboarding.OnboardingCoordinator
 import com.closetalker.core.onboarding.OnboardingUiState
 import com.closetalker.core.onboarding.RadioPermissionGroup
 import com.closetalker.core.onboarding.RadioPermissionState
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.runtime.RuntimeReadiness
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var runtime: CloseTalkerRuntime
     private lateinit var coordinator: OnboardingCoordinator
+    private lateinit var controller: DirectChatController
     private lateinit var readinessState: MutableState<RuntimeReadiness>
     private lateinit var onboardingState: MutableState<OnboardingUiState>
+    private lateinit var chatSnapshotState: MutableState<DirectChatUiSnapshot>
 
     private var pendingPermissionGroup: RadioPermissionGroup? = null
     private val requestedGroups = mutableSetOf<RadioPermissionGroup>()
@@ -42,7 +49,7 @@ class MainActivity : ComponentActivity() {
                 else -> RadioPermissionState.DENIED_PERMANENTLY
             }
             onboardingState.value = coordinator.updateRadioPermission(group, newState)
-            readinessState.value = runtime.readiness()
+            refreshUiState()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,30 +68,57 @@ class MainActivity : ComponentActivity() {
             initialBluetoothState = evaluatePermissionState(RadioPermissionGroup.BLUETOOTH_LE),
             initialWifiState = evaluatePermissionState(RadioPermissionGroup.WIFI_DIRECT_AND_AWARE),
         )
+        controller = DirectChatController.createDefault(
+            context = applicationContext,
+            runtime = runtime,
+        )
 
         readinessState = mutableStateOf(runtime.readiness())
         onboardingState = mutableStateOf(coordinator.currentState())
+        chatSnapshotState = mutableStateOf(controller.snapshot())
 
         lifecycle.addObserver(
-            RadioLifecycleObserver(runtime = runtime) {
-                refreshPermissionsAndReadiness()
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    controller.onForeground()
+                    refreshPermissionsAndReadiness()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    controller.onBackground()
+                    refreshPermissionsAndReadiness()
+                }
             },
         )
 
         setContent {
+            val readiness = readinessState.value
+            val onboarding = onboardingState.value
+            val chatSnapshot = chatSnapshotState.value
+
+            // Adaptive background/foreground outbox & staleness loop respecting battery policy.
+            LaunchedEffect(chatSnapshot.adaptiveScanIntervalMs) {
+                while (true) {
+                    delay(chatSnapshot.adaptiveScanIntervalMs)
+                    controller.tickOutbox()
+                    refreshUiState()
+                }
+            }
+
             CloseTalkerApp(
-                readiness = readinessState.value,
-                onboardingState = onboardingState.value,
+                readiness = readiness,
+                onboardingState = onboarding,
+                chatSnapshot = chatSnapshot,
                 onDisplayNameDraftChange = { draft ->
                     onboardingState.value = coordinator.updateDisplayNameDraft(draft)
                 },
                 onCompleteOnboarding = {
                     onboardingState.value = coordinator.completeOnboarding()
-                    readinessState.value = runtime.readiness()
+                    refreshUiState()
                 },
                 onUpdateDisplayName = { newName ->
                     onboardingState.value = coordinator.updateDisplayName(newName)
-                    readinessState.value = runtime.readiness()
+                    refreshUiState()
                 },
                 onRequestPermission = { group ->
                     requestRadioPermission(group)
@@ -97,7 +131,19 @@ class MainActivity : ComponentActivity() {
                 },
                 onResetIdentity = {
                     onboardingState.value = coordinator.resetLocalIdentity()
-                    readinessState.value = runtime.readiness()
+                    refreshUiState()
+                },
+                onSelectPeer = { peerId ->
+                    controller.selectPeer(peerId)
+                    refreshUiState()
+                },
+                onSendMessage = { body ->
+                    controller.sendMessage(body)
+                    refreshUiState()
+                },
+                onRetryMessage = { messageId ->
+                    controller.retryMessage(messageId)
+                    refreshUiState()
                 },
             )
         }
@@ -116,7 +162,7 @@ class MainActivity : ComponentActivity() {
         val perms = RadioLifecycleObserver.runtimePermissionsFor(group)
         if (perms.isEmpty() || RadioLifecycleObserver.hasGroupPermissions(this, group)) {
             onboardingState.value = coordinator.updateRadioPermission(group, RadioPermissionState.GRANTED)
-            readinessState.value = runtime.readiness()
+            refreshUiState()
             return
         }
         requestedGroups.add(group)
@@ -130,7 +176,7 @@ class MainActivity : ComponentActivity() {
             val evaluated = evaluatePermissionState(group)
             onboardingState.value = coordinator.updateRadioPermission(group, evaluated)
         }
-        readinessState.value = runtime.readiness()
+        refreshUiState()
     }
 
     private fun evaluatePermissionState(group: RadioPermissionGroup): RadioPermissionState {
@@ -163,6 +209,20 @@ class MainActivity : ComponentActivity() {
                 Uri.fromParts("package", packageName, null),
             )
             startActivity(intent)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::controller.isInitialized) {
+            controller.close()
+        }
+    }
+
+    private fun refreshUiState() {
+        if (::controller.isInitialized) {
+            readinessState.value = controller.readiness()
+            chatSnapshotState.value = controller.snapshot()
         }
     }
 }

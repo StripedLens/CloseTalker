@@ -61,17 +61,19 @@ final class IosStubTransportAdapter: RadioTransportAdapter {
 }
 
 /// Bridges SwiftUI scenePhase transitions, iOS Keychain identity storage, CoreBluetooth /
-/// Local Network permission checks, and the shared `CloseTalkerRuntime` & `OnboardingCoordinator`
-/// without performing any outbound network requests.
+/// Local Network permission checks, SQLite-backed `DirectChatEngine`, and the shared
+/// `CloseTalkerRuntime` & `OnboardingCoordinator` without performing any outbound network requests.
 @MainActor
 final class RadioLifecycleManager: ObservableObject {
     let runtime: CloseTalkerRuntime
     let coordinator: OnboardingCoordinator
+    let chatEngine: DirectChatEngine
     private let bleAdapter: IosStubTransportAdapter
     private let localWifiAdapter: IosStubTransportAdapter
 
     @Published private(set) var readiness: RuntimeReadiness
     @Published private(set) var onboardingState: OnboardingUiState
+    @Published private(set) var chatSnapshot: DirectChatUiSnapshot
 
     init(
         keyStorage: DeviceKeyStorage = IosKeychainDeviceKeyStorage(),
@@ -88,10 +90,27 @@ final class RadioLifecycleManager: ObservableObject {
         )
         self.bleAdapter = bleAdapter
         self.localWifiAdapter = localWifiAdapter
+        let adapters: [RadioTransportAdapter] = [bleAdapter, localWifiAdapter]
+
+        let storedIdentity = identityStore.getIdentity()
+        let deviceName = storedIdentity?.displayName
+            ?? (UIDevice.current.name.isEmpty ? "iOS Handset" : UIDevice.current.name)
+        let deviceId = storedIdentity?.deviceId
+            ?? "ios-\(UIDevice.current.identifierForVendor?.uuidString.lowercased() ?? "local")"
         self.runtime = CloseTalkerRuntime(
             identityStore: identityStore,
             sessionManager: DefaultSingleHopSessionManager(),
-            transports: [bleAdapter, localWifiAdapter]
+            transports: adapters
+        )
+        let sqliteStorage = SqliteChatStorage(driver: IosSqliteDriver())
+        self.chatEngine = DirectChatEngine(
+            localDeviceId: deviceId,
+            localDisplayName: deviceName,
+            storage: sqliteStorage,
+            peerTracker: NearbyPeerTracker(policy: AdaptiveScanPolicy()),
+            transports: adapters,
+            retryPolicy: OutboxRetryPolicy(),
+            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy())
         )
         self.coordinator = OnboardingCoordinator(
             keyStorage: keyStorage,
@@ -102,6 +121,7 @@ final class RadioLifecycleManager: ObservableObject {
         )
         self.readiness = runtime.readiness()
         self.onboardingState = coordinator.currentState()
+        self.chatSnapshot = chatEngine.snapshot()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -109,12 +129,46 @@ final class RadioLifecycleManager: ObservableObject {
         case .active:
             refreshPermissions()
             runtime.onForeground()
+            chatEngine.setForeground(isForeground: true)
         case .background, .inactive:
             runtime.onBackground()
+            chatEngine.setForeground(isForeground: false)
         @unknown default:
             runtime.onBackground()
+            chatEngine.setForeground(isForeground: false)
         }
+        refresh()
+    }
+
+    func selectPeer(_ peerId: String) {
+        _ = chatEngine.selectPeer(peerId: peerId)
+        refresh()
+    }
+
+    func sendMessage(_ body: String) {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, chatEngine.selectedPeerId() != nil else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.sendMessage(body: trimmed, nowEpochMs: nowMs)
+        refresh()
+    }
+
+    func retryMessage(_ messageId: String) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.retryMessage(messageId: messageId, nowEpochMs: nowMs)
+        refresh()
+    }
+
+    func tickOutbox() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        _ = chatEngine.pruneStalePeers(nowEpochMs: nowMs)
+        _ = chatEngine.processOutbox(nowEpochMs: nowMs)
+        refresh()
+    }
+
+    private func refresh() {
         readiness = runtime.readiness()
+        chatSnapshot = chatEngine.snapshot()
     }
 
     func updateDisplayNameDraft(_ draft: String) {

@@ -46,6 +46,48 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(adapter.status, .paused)
     }
 
+    func testSingleHopDirectChatAndAckDeliveryOffline() {
+        let bus = InMemoryDirectLinkBus()
+        let alice = DirectChatEngine(
+            localDeviceId: "ios-alice",
+            localDisplayName: "Alice",
+            storage: InMemoryChatStorage(),
+            peerTracker: NearbyPeerTracker(policy: AdaptiveScanPolicy()),
+            transports: [LinkBusTransportAdapter(medium: .bluetoothLe, bus: bus)],
+            retryPolicy: OutboxRetryPolicy(),
+            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy())
+        )
+        let bob = DirectChatEngine(
+            localDeviceId: "ios-bob",
+            localDisplayName: "Bob",
+            storage: InMemoryChatStorage(),
+            peerTracker: NearbyPeerTracker(policy: AdaptiveScanPolicy()),
+            transports: [LinkBusTransportAdapter(medium: .bluetoothLe, bus: bus)],
+            retryPolicy: OutboxRetryPolicy(),
+            scanScheduler: AdaptiveScanScheduler(policy: AdaptiveScanPolicy())
+        )
+        bus.registerEndpoint(deviceId: "ios-alice") { frame in
+            _ = alice.onIncomingFrame(frame: frame, nowEpochMs: 1_000, sourceMedium: .bluetoothLe, senderDisplayName: "Bob")
+        }
+        bus.registerEndpoint(deviceId: "ios-bob") { frame in
+            _ = bob.onIncomingFrame(frame: frame, nowEpochMs: 1_000, sourceMedium: .bluetoothLe, senderDisplayName: "Alice")
+        }
+
+        alice.onPeerDiscovered(
+            peer: DiscoveredPeer(
+                peerId: "ios-bob",
+                displayName: "Bob",
+                medium: .bluetoothLe,
+                signalStrengthDbm: KotlinInt(value: -55),
+                lastSeenEpochMs: 900,
+                isDirectNeighbor: true
+            )
+        )
+        XCTAssertTrue(alice.selectPeer(peerId: "ios-bob"))
+        let sent = alice.sendMessage(body: "Direct hello from iOS", nowEpochMs: 1_000)
+        XCTAssertEqual(sent.deliveryState, .delivered)
+    }
+
     func testOfflineOnboardingPersistsAndEditsDisplayNameWithoutRotatingKeys() {
         let suiteName = "com.closetalker.test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
