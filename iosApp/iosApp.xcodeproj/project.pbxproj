@@ -15,6 +15,7 @@
 		C1000000000000000000000A /* IosCoreBluetoothDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* IosCoreBluetoothDriver.swift */; };
 		C1000000000000000000000B /* IosCryptoKitBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* IosCryptoKitBridge.swift */; };
 		C10000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Assets.xcassets */; };
+		C1000000000000000000000C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* PrivacyInfo.xcprivacy */; };
 		C10000000000000000000005 /* Shared.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* Shared.xcframework */; };
 		C10000000000000000000006 /* CoreContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* CoreContractTests.swift */; };
 		C10000000000000000000007 /* Shared.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* Shared.xcframework */; };
@@ -44,6 +45,7 @@
 		B10000000000000000000008 /* CoreContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreContractTests.swift; sourceTree = "<group>"; };
 		B10000000000000000000009 /* Shared.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Shared.xcframework; path = Frameworks/Shared.xcframework; sourceTree = "<group>"; };
 		B10000000000000000000010 /* IosCoreBluetoothDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = IosCoreBluetoothDriver.swift; path = Transport/IosCoreBluetoothDriver.swift; sourceTree = "<group>"; };
+		B10000000000000000000011 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -88,6 +90,7 @@
 				B10000000000000000000010 /* IosCoreBluetoothDriver.swift */,
 				B10000000000000000000007 /* Assets.xcassets */,
 				B10000000000000000000006 /* Info.plist */,
+				B10000000000000000000011 /* PrivacyInfo.xcprivacy */,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -124,7 +127,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = F20000000000000000000002 /* Build configuration list for PBXNativeTarget "iosApp" */;
 			buildPhases = (
-				E10000000000000000000001 /* Build Shared XCFramework */,
 				E10000000000000000000002 /* Sources */,
 				E10000000000000000000003 /* Frameworks */,
 				E10000000000000000000004 /* Resources */,
@@ -200,6 +202,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C10000000000000000000004 /* Assets.xcassets in Resources */,
+				C1000000000000000000000C /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -211,28 +214,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		E10000000000000000000001 /* Build Shared XCFramework */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Build Shared XCFramework";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\ncd \"$SRCROOT/..\"\nCONFIG_LOWER=\"debug\"\nGRADLE_TASK=\"assembleSharedDebugXCFramework\"\nif [ \"$CONFIGURATION\" = \"Release\" ]; then\n  CONFIG_LOWER=\"release\"\n  GRADLE_TASK=\"assembleSharedReleaseXCFramework\"\nfi\nOFFLINE_FLAG=\"\"\nif [ \"${CLOSETALKER_OFFLINE_BUILD:-0}\" = \"1\" ]; then\n  OFFLINE_FLAG=\"--offline\"\nfi\n./gradlew $OFFLINE_FLAG \":shared:${GRADLE_TASK}\"\nmkdir -p \"$SRCROOT/Frameworks\"\nrm -rf \"$SRCROOT/Frameworks/Shared.xcframework\"\ncp -R \"$SRCROOT/../shared/build/XCFrameworks/${CONFIG_LOWER}/Shared.xcframework\" \"$SRCROOT/Frameworks/Shared.xcframework\"\n";
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E10000000000000000000002 /* Sources */ = {
@@ -315,7 +296,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",
@@ -341,7 +322,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",

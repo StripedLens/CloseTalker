@@ -140,4 +140,21 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(renamed.ed25519PublicKeyHex, completed.ed25519PublicKeyHex)
         XCTAssertEqual(renamed.peerCode, completed.peerCode)
     }
+
+    func testBundledPrivacyManifestDeclaresZeroTrackingAndZeroDataCollection() throws {
+        let privacyUrl = try XCTUnwrap(
+            Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"),
+            "PrivacyInfo.xcprivacy must be bundled in the iosApp application resources"
+        )
+        let data = try Data(contentsOf: privacyUrl)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+            "PrivacyInfo.xcprivacy must be a valid property list dictionary"
+        )
+
+        XCTAssertEqual(plist["NSPrivacyTracking"] as? Bool, false)
+        XCTAssertEqual((plist["NSPrivacyTrackingDomains"] as? [Any])?.count, 0)
+        XCTAssertEqual((plist["NSPrivacyCollectedDataTypes"] as? [Any])?.count, 0)
+        XCTAssertEqual((plist["NSPrivacyAccessedAPITypes"] as? [Any])?.count, 0)
+    }
 }

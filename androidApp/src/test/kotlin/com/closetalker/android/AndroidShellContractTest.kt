@@ -128,6 +128,76 @@ class AndroidShellContractTest {
     }
 
     @Test
+    fun androidManifestAndDataExtractionRulesBlockCloudAndDeviceTransferBackups() {
+        val manifestFile = File("src/main/AndroidManifest.xml")
+        assertTrue(manifestFile.exists(), "AndroidManifest.xml should exist")
+        val manifestXml = manifestFile.readText()
+        assertTrue(
+            manifestXml.contains("android:allowBackup=\"false\""),
+            "Manifest must keep android:allowBackup=\"false\" for API 26-30",
+        )
+        assertTrue(
+            manifestXml.contains("android:dataExtractionRules=\"@xml/data_extraction_rules\""),
+            "Manifest must reference @xml/data_extraction_rules for Android 12+ (API 31+)",
+        )
+
+        val rulesFile = File("src/main/res/xml/data_extraction_rules.xml")
+        assertTrue(rulesFile.exists(), "data_extraction_rules.xml should exist")
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .newDocumentBuilder()
+            .parse(rulesFile)
+        val requiredDomains = setOf("root", "file", "database", "sharedpref", "external")
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val sectionNodes = doc.getElementsByTagName(section)
+            assertEquals(1, sectionNodes.length, "Expected exactly one <$section> element")
+            val excludes = (sectionNodes.item(0) as org.w3c.dom.Element).getElementsByTagName("exclude")
+            val excludedDomains = mutableSetOf<String>()
+            for (i in 0 until excludes.length) {
+                val elem = excludes.item(i) as org.w3c.dom.Element
+                assertEquals(".", elem.getAttribute("path"), "Exclude rule in <$section> should cover path=\".\"")
+                excludedDomains.add(elem.getAttribute("domain"))
+            }
+            assertEquals(
+                requiredDomains,
+                excludedDomains,
+                "<$section> must exclude all local storage domains",
+            )
+        }
+    }
+
+    @Test
+    fun iosPrivacyManifestAndXcodeProjectEnforcePrivacyAndScriptSandboxing() {
+        val privacyFile = File("../iosApp/iosApp/PrivacyInfo.xcprivacy")
+        assertTrue(privacyFile.exists(), "iOS PrivacyInfo.xcprivacy should exist")
+        val privacyXml = privacyFile.readText()
+        assertTrue(privacyXml.contains("<key>NSPrivacyTracking</key>"))
+        assertTrue(privacyXml.contains("<false/>"))
+        assertTrue(privacyXml.contains("<key>NSPrivacyTrackingDomains</key>"))
+        assertTrue(privacyXml.contains("<key>NSPrivacyCollectedDataTypes</key>"))
+        assertTrue(privacyXml.contains("<key>NSPrivacyAccessedAPITypes</key>"))
+
+        val pbxprojFile = File("../iosApp/iosApp.xcodeproj/project.pbxproj")
+        assertTrue(pbxprojFile.exists(), "Xcode project.pbxproj should exist")
+        val pbxproj = pbxprojFile.readText()
+        assertTrue(
+            pbxproj.contains("PrivacyInfo.xcprivacy in Resources"),
+            "PrivacyInfo.xcprivacy must be registered in PBXResourcesBuildPhase",
+        )
+        assertFalse(
+            pbxproj.contains("ENABLE_USER_SCRIPT_SANDBOXING = NO"),
+            "Xcode project must not disable ENABLE_USER_SCRIPT_SANDBOXING",
+        )
+        assertTrue(
+            pbxproj.contains("ENABLE_USER_SCRIPT_SANDBOXING = YES"),
+            "Xcode project must enable ENABLE_USER_SCRIPT_SANDBOXING",
+        )
+        assertFalse(
+            pbxproj.contains("PBXShellScriptBuildPhase"),
+            "Gradle XCFramework build must not run inside a sandboxed PBXShellScriptBuildPhase",
+        )
+    }
+
+    @Test
     fun radioPermissionGroupMapsCorrectRuntimePermissionsAcrossApiLevels() {
         val ble35 = RadioLifecycleObserver.runtimePermissionsFor(RadioPermissionGroup.BLUETOOTH_LE, sdkInt = 35)
         assertTrue(ble35.contains("android.permission.BLUETOOTH_SCAN"))
