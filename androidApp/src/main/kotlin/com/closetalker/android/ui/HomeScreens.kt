@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -17,6 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -108,7 +111,7 @@ internal fun NearbyScreen(
         EmptyState(
             icon = R.drawable.ic_nearby,
             title = "Nobody nearby yet",
-            message = "Ask them to open CloseTalker and keep it on screen. Phones usually find each other within a few seconds.",
+            message = "Ask them to open CloseTalker. Phones usually find each other within a few seconds.",
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.sm)) {
@@ -118,6 +121,21 @@ internal fun NearbyScreen(
                     verified = peer.peerId in state.chat.verifiedPeerIds,
                     onClick = { actions.openChat(peer.peerId) },
                 )
+            }
+        }
+    }
+
+    if (state.background.showOffer) {
+        AppCard {
+            SectionTitle("Get messages with the screen off?")
+            Text(
+                "$BACKGROUND_EXPLANATION You can change this in Settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = CloseTalkerColors.OnSurfaceMuted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.md)) {
+                PrimaryButton("Turn on", onClick = { actions.setBackgroundMode(true) }, modifier = Modifier.weight(1f))
+                SecondaryButton("Not now", onClick = actions::dismissBackgroundOffer, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -330,6 +348,8 @@ internal fun SettingsScreen(
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
     }
 
+    if (state.background.supported) BackgroundCard(state, actions)
+
     AppCard {
         SectionTitle("Privacy")
         Text(
@@ -356,5 +376,51 @@ internal fun SettingsScreen(
             )
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+    }
+}
+
+private const val BACKGROUND_EXPLANATION =
+    "CloseTalker can stay connected while your screen is off or you use another app. " +
+        "It uses more battery, and nearby phones can see you the whole time."
+
+@Composable
+private fun BackgroundCard(state: AppUiState, actions: AppActions) {
+    val background = state.background
+    AppCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(CloseTalkerSpacing.md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = background.enabled,
+                    role = Role.Switch,
+                    onValueChange = actions::setBackgroundMode,
+                ),
+        ) {
+            SectionTitle("Stay reachable in the background", modifier = Modifier.weight(1f))
+            Switch(checked = background.enabled, onCheckedChange = null)
+        }
+        Text(
+            BACKGROUND_EXPLANATION,
+            style = MaterialTheme.typography.bodyMedium,
+            color = CloseTalkerColors.OnSurfaceMuted,
+        )
+        if (background.enabled && !background.notificationsOn) {
+            Notice(
+                tone = NoticeTone.CAUTION,
+                message = "Notifications are off, so you won't be told about new messages.",
+                actionLabel = "Turn on notifications",
+                onAction = actions::openNotificationSettings,
+            )
+        }
+        if (background.enabled && !background.batteryUnrestricted) {
+            Text(
+                "Some phones stop background apps to save battery. Allowing unrestricted use makes this more reliable.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = CloseTalkerColors.OnSurfaceMuted,
+            )
+            SecondaryButton("Allow unrestricted battery use", onClick = actions::allowBackgroundBattery)
+        }
     }
 }

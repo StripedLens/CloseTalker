@@ -1,5 +1,6 @@
 package com.closetalker.android.ui
 
+import com.closetalker.android.BackgroundModeState
 import com.closetalker.android.PeerInvite
 import com.closetalker.android.RadioEnvironment
 import com.closetalker.android.RadioFix
@@ -25,6 +26,7 @@ data class AppUiState(
     val bluetooth: BleDiagnostics,
     val update: UpdateUiState,
     val invitePrompt: InvitePrompt?,
+    val background: BackgroundModeState,
 )
 
 interface AppActions {
@@ -43,6 +45,10 @@ interface AppActions {
     fun sendMessage(body: String)
     fun retryMessage(messageId: String)
     fun resetIdentity()
+    fun setBackgroundMode(enabled: Boolean)
+    fun dismissBackgroundOffer()
+    fun openNotificationSettings()
+    fun allowBackgroundBattery()
     fun checkForUpdates()
     fun downloadUpdate(release: GitHubReleaseInfo)
     fun installUpdate()

@@ -24,7 +24,9 @@ CloseTalker is an offline-first, single-hop local radio messaging foundation bui
 2. Open CloseTalker on both phones. Each appears under **Nearby**; tap a name to chat.
 3. To be sure who you're talking to, open **My code** on one phone and **Scan code** on the other. This opens the chat and marks that person as **Verified**. Each person scans the other to verify both ways.
 
-The code is a `closetalker://v1/peer` link, so a phone's camera app can open it too if it supports app links. Some camera apps show it as plain text; the scanner in the app always works. Messages to someone who's out of range are sent when they're nearby again with the app open.
+The code is a `closetalker://v1/peer` link, so a phone's camera app can open it too if it supports app links. Some camera apps show it as plain text; the scanner in the app always works. Messages to someone who's out of range are sent when they're nearby again with the app open, or with background mode on.
+
+**To get messages with the screen off**, turn on **Settings > Stay reachable in the background** on both phones. It keeps a small ongoing notification, uses more battery, and keeps the phone visible to others nearby. After a restart or force stop, open the app once to start it again.
 
 **If phones don't find each other**, check **Settings > Diagnostics** on both. "Visible to others" and "Looking for others" should say Yes.
 

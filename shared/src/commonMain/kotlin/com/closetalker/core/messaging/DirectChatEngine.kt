@@ -189,6 +189,9 @@ class DirectChatEngine(
      */
     var linksAreManaged: Boolean = false
 
+    /** Called once for each new message received, after it is saved. */
+    var onMessageReceived: ((ChatThread) -> Unit)? = null
+
     init {
         require(localDeviceId.isNotBlank()) { "localDeviceId must not be blank" }
         require(localDisplayName.isNotBlank()) { "localDisplayName must not be blank" }
@@ -209,6 +212,12 @@ class DirectChatEngine(
 
     fun setForeground(isForeground: Boolean) {
         foreground = isForeground
+        // The open chat is on screen again, so whatever arrived meanwhile is now read.
+        if (isForeground) selectedPeerId?.let(storage::getThreadForPeer)?.let(::markRead)
+    }
+
+    private fun markRead(thread: ChatThread) {
+        if (thread.unreadCount > 0) storage.upsertThread(thread.copy(unreadCount = 0))
     }
 
     fun onPeerDiscovered(peer: DiscoveredPeer) {
@@ -249,9 +258,7 @@ class DirectChatEngine(
             return false
         }
         selectedPeerId = peerId
-        if (thread != null && thread.unreadCount > 0) {
-            storage.upsertThread(thread.copy(unreadCount = 0))
-        }
+        thread?.let(::markRead)
         if (tracked != null && tracked.isReachable && activeNoiseSessionFor(peerId) == null) {
             initiateNoiseHandshake(peerId, tracked.medium)
         }
@@ -1016,22 +1023,22 @@ class DirectChatEngine(
             storage.insertMessage(incoming)
 
             val previousThread = storage.getThread(threadId)
-            val unread = if (selectedPeerId == packet.senderId) {
+            val unread = if (foreground && selectedPeerId == packet.senderId) {
                 0
             } else {
                 (previousThread?.unreadCount ?: 0) + 1
             }
-            storage.upsertThread(
-                ChatThread(
-                    threadId = threadId,
-                    peerId = packet.senderId,
-                    peerDisplayName = resolvedName,
-                    lastMedium = tracked?.medium ?: sourceMedium,
-                    lastMessagePreview = packet.body,
-                    lastMessageAtEpochMs = packet.timestampEpochMs,
-                    unreadCount = unread,
-                ),
+            val thread = ChatThread(
+                threadId = threadId,
+                peerId = packet.senderId,
+                peerDisplayName = resolvedName,
+                lastMedium = tracked?.medium ?: sourceMedium,
+                lastMessagePreview = packet.body,
+                lastMessageAtEpochMs = packet.timestampEpochMs,
+                unreadCount = unread,
             )
+            storage.upsertThread(thread)
+            onMessageReceived?.invoke(thread)
         }
 
         // Always return an explicit encrypted single-hop delivery ACK over the Noise session.

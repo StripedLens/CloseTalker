@@ -1,9 +1,12 @@
 package com.closetalker.android
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -30,6 +33,7 @@ import com.closetalker.android.update.GitHubReleaseInfo
 import com.closetalker.android.update.HttpUrlConnectionReleaseClient
 import com.closetalker.android.update.SharedPreferencesUpdateStore
 import com.closetalker.android.update.UpdateCheckThrottle
+import com.closetalker.core.discovery.RadioMedium
 import com.closetalker.core.identity.AndroidKeystoreDeviceKeyStorage
 import com.closetalker.core.identity.AndroidLocalIdentityStore
 import com.closetalker.core.identity.PeerIdentityCodec
@@ -50,9 +54,14 @@ class MainActivity : ComponentActivity(), AppActions {
     private var uiState by mutableStateOf<AppUiState?>(null)
     private var invitePrompt: InvitePrompt? = null
     private var permissionAsked = false
+    private var resettingIdentity = false
+    private lateinit var backgroundMode: BackgroundMode
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refreshRadio() }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refreshRadio() }
 
     private val systemScreenLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { refreshRadio() }
@@ -65,20 +74,17 @@ class MainActivity : ComponentActivity(), AppActions {
         val keyStorage = AndroidKeystoreDeviceKeyStorage(applicationContext)
         val identityStore = AndroidLocalIdentityStore(applicationContext)
         onboarding = OnboardingCoordinator(keyStorage = keyStorage, identityStore = identityStore)
-        controller = DirectChatController.create(
-            context = applicationContext,
-            identityStore = identityStore,
-            localDeviceId = keyStorage.getOrCreateKeyPairs().deviceId,
-            onRadioSettingsChanged = ::refreshRadio,
-            onChanged = ::refresh,
-        )
+        backgroundMode = BackgroundMode(applicationContext)
+        AppNotifications.createChannels(this)
+        controller = AppHost.controller(this)
         onboarding.chatPublicKeyProvider = { controller.chatPublicKey }
         updateController = createUpdateController()
 
         // A relaunch from Recents delivers the old link again; only act on a fresh one.
         val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        if (savedInstanceState == null && !fromHistory) readInvite(intent)
+        if (savedInstanceState == null && !fromHistory) readIntent(intent)
         refresh()
+        controller.onChanged = ::refresh
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -103,13 +109,13 @@ class MainActivity : ComponentActivity(), AppActions {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        readInvite(intent)
+        readIntent(intent)
         refresh()
     }
 
     override fun onStart() {
         super.onStart()
-        controller.onForeground()
+        controller.setVisible(true)
         refreshRadio()
     }
 
@@ -120,12 +126,13 @@ class MainActivity : ComponentActivity(), AppActions {
     }
 
     override fun onStop() {
-        controller.onBackground()
+        controller.setVisible(false)
         super.onStop()
     }
 
     override fun onDestroy() {
-        controller.close()
+        controller.onChanged = null
+        if (resettingIdentity) AppHost.discardController()
         super.onDestroy()
     }
 
@@ -139,15 +146,22 @@ class MainActivity : ComponentActivity(), AppActions {
             bluetooth = controller.diagnostics(),
             update = updateController.state.value,
             invitePrompt = invitePrompt,
+            background = backgroundMode.state(),
         )
     }
 
     /** Re-reads permissions and settings, then starts or stops Bluetooth to match. */
     private fun refreshRadio() {
-        val radio = readRadio()
-        val setUp = onboarding.currentState().destination != AppDestination.ONBOARDING
-        controller.applyRadioState(ready = setUp && radio.problem == null)
+        controller.refreshRadio()
+        startBackgroundConnectionIfWanted()
         refresh()
+    }
+
+    private fun startBackgroundConnectionIfWanted() {
+        if (resettingIdentity || !backgroundMode.enabled) return
+        if (onboarding.currentState().destination == AppDestination.ONBOARDING) return
+        if (!RadioLifecycleObserver.hasPermissions(this, RadioMedium.BLUETOOTH_LE)) return
+        BackgroundConnectionService.start(this)
     }
 
     private fun readRadio(): RadioEnvironment {
@@ -162,9 +176,13 @@ class MainActivity : ComponentActivity(), AppActions {
         return RadioEnvironment.read(this, permission)
     }
 
-    private fun readInvite(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        intent.dataString?.let(::showInvite)
+    private fun readIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.dataString?.let(::showInvite)
+            // Unknown people are ignored, so another app can't use this to add anyone.
+            AppNotifications.ACTION_OPEN_CHAT ->
+                intent.getStringExtra(AppNotifications.EXTRA_PEER_ID)?.let(controller::openChat)
+        }
     }
 
     private fun showInvite(raw: String) {
@@ -283,11 +301,42 @@ class MainActivity : ComponentActivity(), AppActions {
     }
 
     override fun resetIdentity() {
+        resettingIdentity = true
+        BackgroundConnectionService.stop(this)
+        controller.setBackgroundEnabled(false)
+        AppNotifications.clearAll(this)
         controller.prepareForIdentityReset()
         onboarding.resetLocalIdentity()
         // The device ID comes from the keys, so everything built on it starts again.
         recreate()
     }
+
+    override fun setBackgroundMode(enabled: Boolean) {
+        backgroundMode.enabled = enabled
+        if (enabled) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !backgroundMode.state().notificationsOn) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            startBackgroundConnectionIfWanted()
+        } else {
+            BackgroundConnectionService.stop(this)
+        }
+        refresh()
+    }
+
+    override fun dismissBackgroundOffer() {
+        backgroundMode.dismissOffer()
+        refresh()
+    }
+
+    override fun openNotificationSettings() = openSystemScreen(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+    )
+
+    @SuppressLint("BatteryLife") // Only opened when the user taps the button; Android asks them to confirm.
+    override fun allowBackgroundBattery() = openSystemScreen(
+        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null)),
+    )
 
     override fun checkForUpdates() {
         lifecycleScope.launch { updateController.checkForUpdatesManually() }

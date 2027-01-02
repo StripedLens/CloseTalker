@@ -9,7 +9,8 @@ CloseTalker is an **offline-first, single-hop local radio messaging** applicatio
 - **Local Cryptographic Identity & End-to-End Encryption (E2EE)**: Device identity keys and session encryption keys are generated and stored locally on-device with no central key server.
 - **What "Verified" Means**: Scanning someone's QR code saves their chat key, and the app shows **Verified** for them. If a different key later turns up for that person, the app warns you and doesn't send it messages. Without a scan, chats are still encrypted, but the other person's identity isn't confirmed. Typing a peer code only finds a nearby phone; it never verifies anyone.
 - **QR Codes Are Public but Permanent**: A code holds a display name and public keys, so showing it doesn't expose messages or private keys. It does identify the same phone until its identity is reset, so avoid posting it publicly. Links that open the app always ask before trusting anyone.
-- **Visible While Open**: While the app is open, nearby devices can read its display name and device ID over Bluetooth. That ID stays the same until the identity is reset.
+- **Visible While Open**: While the app is open, or while the optional **Stay reachable in the background** switch is on (off by default), nearby devices can read its display name and device ID over Bluetooth. That ID stays the same until the identity is reset.
+- **Private Notifications**: Message notifications are created on the phone, without any push service. They show who wrote, never what the message says.
 - **Camera Use**: The camera is used only while the scanner is open. Frames are read on the phone and never saved or sent.
 - **Repository & Supply-Chain Hygiene**: Secrets, signing keystores (`*.jks`, `*.keystore`, `*.p12`, `*.pem`, `*.mobileprovision`), environment files (`.env*`), and personal commit-email PII must never be committed to public history.
 

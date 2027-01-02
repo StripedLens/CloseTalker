@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.closetalker.android.transport.AndroidBleDriver
 import com.closetalker.android.transport.BleDiagnostics
@@ -20,6 +21,7 @@ import com.closetalker.core.messaging.DirectChatEngine
 import com.closetalker.core.messaging.DirectChatLinkBridge
 import com.closetalker.core.messaging.DirectChatUiSnapshot
 import com.closetalker.core.messaging.ScanTrustResult
+import com.closetalker.core.onboarding.RadioPermissionState
 import com.closetalker.core.runtime.CloseTalkerRuntime
 import com.closetalker.core.session.DefaultSingleHopSessionManager
 import com.closetalker.core.storage.AndroidSqliteDriver
@@ -33,18 +35,23 @@ import com.closetalker.core.transport.TransportCoordinator
  */
 class DirectChatController private constructor(
     private val context: Context,
+    private val identityStore: LocalIdentityStore,
     val runtime: CloseTalkerRuntime,
     private val engine: DirectChatEngine,
     private val bleDriver: AndroidBleDriver,
     coordinator: TransportCoordinator,
-    private val onRadioSettingsChanged: () -> Unit,
-    private val onChanged: () -> Unit,
 ) {
+    /** The screen's hook for redrawing. Null while no screen exists. */
+    var onChanged: (() -> Unit)? = null
+
+    /** The background service's hook for keeping its notification accurate. */
+    var onRadioProblemChanged: ((RadioProblem?) -> Unit)? = null
+
     private val main = Handler(Looper.getMainLooper())
     private var redrawScheduled = false
     private val notifyChanged = Runnable {
         redrawScheduled = false
-        onChanged()
+        onChanged?.invoke()
     }
     private val bridge = DirectChatLinkBridge(
         engine = engine,
@@ -52,7 +59,27 @@ class DirectChatController private constructor(
         clockEpochMs = System::currentTimeMillis,
         onChanged = ::scheduleChanged,
     )
-    private var foreground = false
+    private var visible = false
+    private var backgroundEnabled = false
+    private var listening = false
+    private var lastProblem: RadioProblem? = null
+
+    private val wakeLock = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "closetalker:delivery")
+        .apply { setReferenceCounted(false) }
+
+    /** The screen runs its own upkeep while it is visible. */
+    private val backgroundUpkeep = object : Runnable {
+        override fun run() {
+            if (visible || !backgroundEnabled) return
+            tick()
+            main.postDelayed(this, BACKGROUND_TICK_MS)
+        }
+    }
+
+    init {
+        engine.onMessageReceived = { thread -> if (!visible) AppNotifications.showMessage(context, thread) }
+    }
 
     val localDeviceId: String get() = engine.localDeviceId
 
@@ -60,14 +87,17 @@ class DirectChatController private constructor(
     val chatPublicKey: ByteArray by lazy { engine.localStaticP256PublicKey() }
 
     private val settingsReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = onRadioSettingsChanged()
+        override fun onReceive(context: Context, intent: Intent) = refreshRadio()
     }
 
     fun snapshot(): DirectChatUiSnapshot = engine.snapshot()
 
     fun diagnostics(): BleDiagnostics = bleDriver.diagnostics()
 
-    fun openChat(peerId: String): Boolean = bridge.openChat(peerId)
+    fun openChat(peerId: String): Boolean {
+        AppNotifications.clearMessage(context, peerId)
+        return bridge.openChat(peerId)
+    }
 
     fun closeChat() = engine.clearSelectedPeer()
 
@@ -97,27 +127,69 @@ class DirectChatController private constructor(
 
     fun onDisplayNameChanged() = bleDriver.refreshHello()
 
-    fun onForeground() {
-        if (foreground) return
-        foreground = true
-        engine.setForeground(true)
-        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
-            addAction(LocationManager.MODE_CHANGED_ACTION)
+    /** True while the app is on screen. */
+    fun setVisible(value: Boolean) {
+        if (visible == value) return
+        visible = value
+        engine.setForeground(value)
+        if (value) engine.selectedPeerId()?.let { AppNotifications.clearMessage(context, it) }
+        applyMode()
+    }
+
+    /** True while [BackgroundConnectionService] keeps the app running off screen. */
+    fun setBackgroundEnabled(value: Boolean) {
+        if (backgroundEnabled == value) return
+        backgroundEnabled = value
+        applyMode()
+    }
+
+    private fun applyMode() {
+        val active = visible || backgroundEnabled
+        if (active != listening) {
+            listening = active
+            if (active) {
+                val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+                    addAction(LocationManager.MODE_CHANGED_ACTION)
+                }
+                ContextCompat.registerReceiver(context, settingsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            } else {
+                context.unregisterReceiver(settingsReceiver)
+            }
         }
-        ContextCompat.registerReceiver(context, settingsReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        bleDriver.setLowPower(!visible)
+        val offScreen = backgroundEnabled && !visible
+        bleDriver.onLinkActivity = if (offScreen) ::stayAwakeBriefly else ({})
+        main.removeCallbacks(backgroundUpkeep)
+        if (offScreen) main.postDelayed(backgroundUpkeep, BACKGROUND_TICK_MS)
+        refreshRadio()
     }
 
-    fun onBackground() {
-        if (!foreground) return
-        foreground = false
-        context.unregisterReceiver(settingsReceiver)
-        runtime.onBackground()
-        engine.setForeground(false)
+    /** Long enough to connect, decrypt and confirm a message before the phone sleeps again. */
+    private fun stayAwakeBriefly() {
+        runCatching { wakeLock.acquire(DELIVERY_WAKE_MS) }
     }
 
-    /** Starts the radio when the phone is ready for it and stops it cleanly when it is not. */
-    fun applyRadioState(ready: Boolean) {
-        if (foreground && ready) runtime.onForeground() else runtime.onBackground()
+    fun radioProblem(): RadioProblem? = RadioEnvironment.read(context, RadioPermissionState.NOT_REQUESTED).problem
+
+    /** Re-reads permissions and settings, then starts or stops Bluetooth to match. */
+    fun refreshRadio() {
+        val problem = radioProblem()
+        val setUp = identityStore.getIdentity()?.onboardingCompleted == true
+        if (listening && setUp && problem == null) runtime.onForeground() else runtime.onBackground()
+        if (problem != lastProblem) {
+            lastProblem = problem
+            onRadioProblemChanged?.invoke(problem)
+        }
+        onChanged?.invoke()
+    }
+
+    /** Called now and then while the phone sleeps. */
+    fun refreshInBackground() {
+        if (visible) return
+        stayAwakeBriefly()
+        refreshRadio()
+        bleDriver.restartScan()
+        tick()
     }
 
     /** Deletes the chat key, trusted people and open sessions. Chat history stays. */
@@ -127,7 +199,10 @@ class DirectChatController private constructor(
     }
 
     fun close() {
-        onBackground()
+        onChanged = null
+        onRadioProblemChanged = null
+        setBackgroundEnabled(false)
+        setVisible(false)
         bridge.detach()
         engine.closeAllSessions()
         main.removeCallbacks(notifyChanged)
@@ -143,13 +218,13 @@ class DirectChatController private constructor(
 
     companion object {
         private const val REDRAW_DELAY_MS = 150L
+        private const val BACKGROUND_TICK_MS = 5_000L
+        private const val DELIVERY_WAKE_MS = 10_000L
 
         fun create(
             context: Context,
             identityStore: LocalIdentityStore,
             localDeviceId: String,
-            onRadioSettingsChanged: () -> Unit,
-            onChanged: () -> Unit,
         ): DirectChatController {
             val currentName = { PeerHello.cleanDisplayName(identityStore.getIdentity()?.displayName.orEmpty()) }
             val bleDriver = AndroidBleDriver(context) { PeerHello(localDeviceId, currentName()) }
@@ -174,6 +249,7 @@ class DirectChatController private constructor(
             )
             return DirectChatController(
                 context = context,
+                identityStore = identityStore,
                 runtime = CloseTalkerRuntime(
                     identityStore = identityStore,
                     sessionManager = sessionManager,
@@ -183,8 +259,6 @@ class DirectChatController private constructor(
                 engine = engine,
                 bleDriver = bleDriver,
                 coordinator = coordinator,
-                onRadioSettingsChanged = onRadioSettingsChanged,
-                onChanged = onChanged,
             )
         }
     }

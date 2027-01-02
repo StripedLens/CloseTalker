@@ -28,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,6 +63,10 @@ fun CloseTalkerApp(state: AppUiState, actions: AppActions) {
     CloseTalkerTheme {
         Surface(modifier = Modifier.fillMaxSize(), color = CloseTalkerColors.Background) {
             BackHandler(enabled = page != null) { page = null }
+            // A chat opened from a notification must not stay hidden behind another page.
+            LaunchedEffect(state.chat.selectedPeerId) {
+                if (state.chat.selectedPeerId != null) page = null
+            }
             when {
                 onboarding -> OnboardingScreen(state = state, actions = actions)
 
