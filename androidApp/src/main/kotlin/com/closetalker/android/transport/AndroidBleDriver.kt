@@ -102,6 +102,11 @@ class AndroidBleDriver(
     override var status: TransportStatus = TransportStatus.READY
         private set
 
+    /** Called from any thread when a connection needs the phone to stay awake for a moment. */
+    @Volatile var onLinkActivity: () -> Unit = {}
+
+    private var lowPower = false
+
     private val addressBook = BleAddressBook()
     private val sightings = object : LinkedHashMap<String, Sighting>() {
         override fun removeEldestEntry(eldest: Map.Entry<String, Sighting>): Boolean =
@@ -182,6 +187,20 @@ class AndroidBleDriver(
         helloBytes = localHello().encode()
     }
 
+    /** Searches less often while nobody is looking at the app. */
+    fun setLowPower(enabled: Boolean) {
+        if (lowPower == enabled) return
+        lowPower = enabled
+        fastScanFinished = enabled
+        restartScan()
+    }
+
+    fun restartScan() {
+        if (!discovering) return
+        stopScan()
+        startScan()
+    }
+
     override fun setEventListener(listener: RadioDriverListener?) {
         this.listener = listener
     }
@@ -216,7 +235,7 @@ class AndroidBleDriver(
         if (status != TransportStatus.ACTIVE) return false
         if (!discovering) {
             discovering = true
-            fastScanFinished = false
+            fastScanFinished = lowPower
         }
         startAdvertising()
         startScan()
@@ -240,6 +259,7 @@ class AndroidBleDriver(
         thread(name = "ct-l2cap-accept", isDaemon = true) {
             while (true) {
                 val socket = runCatching { server.accept() }.getOrNull() ?: break
+                onLinkActivity()
                 main.post {
                     if (l2capServer === server) adoptSocket(socket, expectedPeerId = null) else socket.closeQuietly()
                 }
@@ -388,7 +408,11 @@ class AndroidBleDriver(
                 listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceUuid)).build()),
                 ScanSettings.Builder()
                     .setScanMode(
-                        if (fastScanFinished) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_LATENCY,
+                        when {
+                            lowPower -> ScanSettings.SCAN_MODE_LOW_POWER
+                            fastScanFinished -> ScanSettings.SCAN_MODE_BALANCED
+                            else -> ScanSettings.SCAN_MODE_LOW_LATENCY
+                        },
                     )
                     .build(),
                 callback,
@@ -460,6 +484,7 @@ class AndroidBleDriver(
         if (status != TransportStatus.ACTIVE || currentJob != null) return
         val job = jobQueue.removeFirstOrNull() ?: return
         currentJob = job
+        onLinkActivity()
         val timeout = Runnable { failJob(job, "timed out") }
         job.timeout = timeout
         main.postDelayed(timeout, JOB_TIMEOUT_MS)
@@ -722,6 +747,7 @@ class AndroidBleDriver(
                     while (!closed) {
                         val bytes = readBlock(input, MAX_WIRE_FRAME_BYTES)
                         val frame = runCatching { FrameCodec.decode(bytes) }.getOrNull() ?: continue
+                        onLinkActivity()
                         inboundPermits.acquire()
                         main.post {
                             inboundPermits.release()
